@@ -6,6 +6,10 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
   InputBase,
   ListItemIcon,
@@ -35,6 +39,7 @@ import {
   EditRounded,
   FileDownloadRounded,
   FolderOpenRounded,
+  HelpOutlineRounded,
   HorizontalRuleRounded,
   ImageRounded,
   InterestsRounded,
@@ -93,6 +98,71 @@ const SHAPE_DEFS: ToolDef[] = [
   { tool: 'line', label: 'Line', shortcut: 'L', icon: <HorizontalRuleRounded fontSize="small" /> },
   { tool: 'arrow', label: 'Arrow', shortcut: 'A', icon: <ArrowRightAltRounded fontSize="small" /> },
 ];
+
+const TOOL_BY_KEY: Record<string, Tool> = {
+  v: 'select',
+  p: 'pen',
+  h: 'highlighter',
+  e: 'eraser',
+  t: 'text',
+  r: 'rect',
+  o: 'ellipse',
+  l: 'line',
+  a: 'arrow',
+};
+
+const SHORTCUT_GROUPS: { title: string; items: { label: string; keys: string }[] }[] = [
+  {
+    title: 'Tools',
+    items: [
+      { label: 'Select', keys: 'V' },
+      { label: 'Pen', keys: 'P' },
+      { label: 'Highlighter', keys: 'H' },
+      { label: 'Eraser', keys: 'E' },
+      { label: 'Text', keys: 'T' },
+      { label: 'Pan (hold)', keys: 'Space' },
+      { label: 'Rectangle / Ellipse', keys: 'R / O' },
+      { label: 'Line / Arrow', keys: 'L / A' },
+      { label: 'Ink style', keys: 'I' },
+    ],
+  },
+  {
+    title: 'Navigation',
+    items: [
+      { label: 'Previous / next page', keys: '← / →' },
+      { label: 'Previous / next page', keys: 'PageUp / PageDown' },
+      { label: 'Zoom in / out', keys: '+ / -' },
+      { label: 'Actual size', keys: '0' },
+      { label: 'Wheel zoom', keys: 'Mouse wheel' },
+    ],
+  },
+  {
+    title: 'Editing',
+    items: [
+      { label: 'Undo', keys: 'Ctrl+Z' },
+      { label: 'Redo', keys: 'Ctrl+Y / Ctrl+Shift+Z' },
+      { label: 'Delete selected annotation', keys: 'Delete / Backspace' },
+      { label: 'Finish text box', keys: 'Enter' },
+      { label: 'New line in text box', keys: 'Shift+Enter' },
+      { label: 'Cancel text edit', keys: 'Esc' },
+    ],
+  },
+  {
+    title: 'Help',
+    items: [{ label: 'Keyboard shortcuts', keys: '? / F1' }],
+  },
+];
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  return (
+    element.tagName === 'INPUT' ||
+    element.tagName === 'TEXTAREA' ||
+    element.tagName === 'SELECT' ||
+    element.isContentEditable
+  );
+}
 
 
 interface Pt { x: number; y: number; pressure: number }
@@ -153,6 +223,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   const [numPages, setNumPages] = useState(0);
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(1.2);
+  const [renderScale, setRenderScale] = useState(scale);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -163,18 +234,28 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   const [ocrEnabled, setOcrEnabled] = useState(() => localStorage.getItem('docink.ocr') === 'true');
   useEffect(() => { localStorage.setItem('docink.ocr', String(ocrEnabled)); }, [ocrEnabled]);
 
+  // Debounce expensive PDF page re-renders while zooming.
+  useEffect(() => {
+    const id = window.setTimeout(() => setRenderScale(scale), 120);
+    return () => window.clearTimeout(id);
+  }, [scale]);
+
   // annotations for current page
   const annotationsByPageRef = useRef<Map<number, PdfAnnotation[]>>(new Map());
   const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
+  const annotationsRef = useRef(annotations);
+  useEffect(() => { annotationsRef.current = annotations; }, [annotations]);
   const selectedIdRef = useRef<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const textEditSnapshotRef = useRef<PdfAnnotation[] | null>(null);
+  const textEditTimerRef = useRef<number | null>(null);
 
   interface VersionSnapshot { id: string; createdAt: string; annotations: PdfAnnotation[] }
   const [versions, setVersions] = useState<VersionSnapshot[]>([]);
   const [exporting, setExporting] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<{ key: MenuKey; el: HTMLElement } | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const compact = useMediaQuery('(max-width:899px)');
   const openMenu = (key: MenuKey) => (event: { currentTarget: HTMLElement }) => setMenuAnchor({ key, el: event.currentTarget });
   const closeMenu = () => setMenuAnchor(null);
@@ -190,6 +271,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   const renderTaskRef = useRef<RenderTask | null>(null);
 
   const toolRef = useRef(tool);
+  const toolBeforeSpaceRef = useRef<Tool | null>(null);
   const colorRef = useRef(color);
   const widthRef = useRef(width);
   const highlightColorRef = useRef(highlightColor);
@@ -254,7 +336,11 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    const loadingTask = pdfjsLib.getDocument(fileUrl);
+    const loadingTask = pdfjsLib.getDocument({
+      url: fileUrl,
+      disableAutoFetch: true,
+      disableStream: true,
+    });
     loadingTask.promise.then((doc) => {
       if (cancelled) return;
       setPdfDoc(doc);
@@ -347,7 +433,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     for (const ann of annotations) {
-      drawAnnotation(ctx, ann, vp, scale, selectedId === ann.id);
+      drawAnnotation(ctx, ann, vp, vp.scale, selectedId === ann.id);
     }
     // active ink
     if (activeInkRef.current.length > 1 && (toolRef.current === 'pen' || toolRef.current === 'highlighter')) {
@@ -393,7 +479,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       }
       ctx.globalAlpha = 1;
     }
-  }, [annotations, selectedId, scale]);
+  }, [annotations, selectedId]);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -409,7 +495,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     const run = async () => {
       const page = await pdfDoc.getPage(pageNumber);
       if (cancelled) return;
-      const viewport = page.getViewport({ scale });
+      const viewport = page.getViewport({ scale: renderScale });
       const canvas = canvasRef.current!;
       const ctx = canvas.getContext('2d')!;
       canvas.width = Math.floor(viewport.width);
@@ -432,7 +518,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     };
     run();
     return () => { cancelled = true; };
-  }, [pdfDoc, pageNumber, scale, renderOverlayNow]);
+  }, [pdfDoc, pageNumber, renderScale, renderOverlayNow]);
 
   const hitTest = useCallback((px: number, py: number): PdfAnnotation | null => {
     // reverse order (top first)
@@ -881,21 +967,70 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   }, [pdfDoc]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'PageDown') goNext();
-      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') goPrev();
-      else if (e.key === '+' || e.key === '=') zoomIn();
-      else if (e.key === '-') zoomOut();
-      else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (isEditableTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo(); else undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && key === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (key === '/' || key === '?')) {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (e.key === 'F1' || e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); goNext(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goPrev(); }
+      else if (e.key === 'Home') { e.preventDefault(); setPageNumber(1); }
+      else if (e.key === 'End') { e.preventDefault(); setPageNumber(Math.max(1, numPages)); }
+      else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomIn(); }
+      else if (e.key === '-') { e.preventDefault(); zoomOut(); }
+      else if (e.key === '0') { e.preventDefault(); setScale(1); }
+      else if (e.key === ' ') {
+        if (toolBeforeSpaceRef.current === null) {
+          e.preventDefault();
+          toolBeforeSpaceRef.current = toolRef.current;
+          setTool('pan');
+        }
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedId) {
+          e.preventDefault();
           commitAnnotations(annotations.filter((a) => a.id !== selectedId), annotations);
           setSelectedId(null);
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-      else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); redo(); }
+      } else if (key === 'i') {
+        const inkButton = document.querySelector<HTMLElement>('[aria-label="Ink style"]');
+        if (inkButton) setMenuAnchor({ key: 'ink', el: inkButton });
+      } else if (TOOL_BY_KEY[key]) {
+        setTool(TOOL_BY_KEY[key]);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ' && toolBeforeSpaceRef.current !== null) {
+        setTool(toolBeforeSpaceRef.current);
+        toolBeforeSpaceRef.current = null;
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [annotations, commitAnnotations, goNext, goPrev, selectedId, undo, redo, zoomIn, zoomOut]);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [annotations, commitAnnotations, goNext, goPrev, numPages, selectedId, undo, redo, zoomIn, zoomOut]);
 
   // selection change tracking for move finalize
   useEffect(() => {
@@ -1105,31 +1240,66 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
 
   // Inline text editing helpers
   const editingTextAnn = editingTextId ? annotations.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn : null;
+
+  const clearTextEditTimer = useCallback(() => {
+    if (textEditTimerRef.current !== null) {
+      window.clearTimeout(textEditTimerRef.current);
+      textEditTimerRef.current = null;
+    }
+  }, []);
+
+  // Commit one undo step per typing burst instead of one per keystroke or per text box.
+  const commitTextEditNow = useCallback(() => {
+    if (!editingTextId) return;
+    const snapshot = textEditSnapshotRef.current;
+    if (!snapshot) return;
+    const current = annotationsRef.current;
+    const beforeAnn = snapshot.find((a) => a.id === editingTextId) as TextAnn | undefined;
+    const afterAnn = current.find((a) => a.id === editingTextId) as TextAnn | undefined;
+    if (beforeAnn?.kind === 'text' && afterAnn?.kind === 'text' && beforeAnn.text === afterAnn.text) return;
+    commitAnnotations(current, snapshot);
+    textEditSnapshotRef.current = current;
+  }, [commitAnnotations, editingTextId]);
+
+  const scheduleTextEditCommit = useCallback(() => {
+    clearTextEditTimer();
+    textEditTimerRef.current = window.setTimeout(() => {
+      textEditTimerRef.current = null;
+      commitTextEditNow();
+    }, 600);
+  }, [clearTextEditTimer, commitTextEditNow]);
+
+  useEffect(() => () => clearTextEditTimer(), [clearTextEditTimer]);
+
   const finishTextEditing = useCallback(() => {
     if (!editingTextId) return;
-    const currentAnn = annotations.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn | undefined;
+    clearTextEditTimer();
+    const current = annotationsRef.current;
+    const currentAnn = current.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn | undefined;
     const isEmpty = !currentAnn || !currentAnn.text.trim();
     const snapshot = textEditSnapshotRef.current;
     if (isEmpty) {
-      const prior = annotations.filter((a) => a.id !== editingTextId);
-      setAnnotations(prior);
+      const prior = current.filter((a) => a.id !== editingTextId);
+      if (snapshot) commitAnnotations(prior, snapshot);
+      else setAnnotations(prior);
       textEditSnapshotRef.current = null;
       setEditingTextId(null);
       return;
     }
-    if (snapshot) commitAnnotations(annotations, snapshot);
+    commitTextEditNow();
     textEditSnapshotRef.current = null;
     setEditingTextId(null);
-  }, [annotations, commitAnnotations, editingTextId]);
+  }, [clearTextEditTimer, commitAnnotations, commitTextEditNow, editingTextId]);
 
   const cancelTextEditing = useCallback(() => {
     if (!editingTextId) return;
+    clearTextEditTimer();
     const snapshot = textEditSnapshotRef.current;
-    const annotationsBefore = snapshot?.filter((a) => a.id !== editingTextId) ?? annotations;
+    const annotationsBefore = snapshot?.filter((a) => a.id !== editingTextId) ?? annotationsRef.current;
     setAnnotations(annotationsBefore);
     textEditSnapshotRef.current = null;
     setEditingTextId(null);
-  }, [annotations, editingTextId]);
+  }, [clearTextEditTimer, editingTextId]);
 
   // properties helpers
   const updateSelected = (patch: Partial<PdfAnnotation>) => {
@@ -1297,6 +1467,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
               </ToolButton>
               <ToolButton label="Redo" shortcut="Ctrl+Shift+Z" onClick={() => redo()} disabled={historyFutureRef.current.length === 0}>
                 <RedoRounded fontSize="small" />
+              </ToolButton>
+              <ToolButton label="Keyboard shortcuts" shortcut="?" onClick={() => setShortcutsOpen(true)}>
+                <HelpOutlineRounded fontSize="small" />
               </ToolButton>
             </>
           )}
@@ -1515,11 +1688,12 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                     value={editingTextAnn.text}
                     onChange={(event) => {
                       const value = event.target.value;
-                      setAnnotations((prev) =>
-                        prev.map((ann) =>
-                          ann.id === editingTextId ? ({ ...ann, text: value } as PdfAnnotation) : ann,
-                        ),
+                      const next = annotationsRef.current.map((ann) =>
+                        ann.id === editingTextId ? ({ ...ann, text: value } as PdfAnnotation) : ann,
                       );
+                      annotationsRef.current = next;
+                      setAnnotations(next);
+                      scheduleTextEditCommit();
                     }}
                     onBlur={finishTextEditing}
                     onKeyDown={(event) => {
@@ -1543,7 +1717,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                       padding: 2,
                       background: `${tokens.color.paper}e6`,
                       color: editingTextAnn.color,
-                      fontSize: editingTextAnn.fontSize * scale,
+                      fontSize: editingTextAnn.fontSize * renderScale,
                       lineHeight: 1.25,
                       fontFamily: tokens.font.family,
                       boxShadow: tokens.shadow.raised,
@@ -1752,6 +1926,10 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
           <ListItemIcon><RedoRounded fontSize="small" /></ListItemIcon>
           <ListItemText primary="Redo" />
         </MenuItem>
+        <MenuItem onClick={() => { closeMenu(); setShortcutsOpen(true); }}>
+          <ListItemIcon><HelpOutlineRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Keyboard shortcuts" secondary="?" />
+        </MenuItem>
         <Divider />
         <MenuItem onClick={() => { setTool('eraser'); closeMenu(); }}>
           <ListItemIcon><AutoFixOffRounded fontSize="small" /></ListItemIcon>
@@ -1796,16 +1974,54 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         )}
       </Menu>
       </Menu>
+
+      <Dialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} fullWidth maxWidth="sm" aria-labelledby="docink-shortcuts-title">
+        <DialogTitle id="docink-shortcuts-title">Keyboard shortcuts</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2}>
+            {SHORTCUT_GROUPS.map((group) => (
+              <Box key={group.title}>
+                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>{group.title}</Typography>
+                <Stack spacing={0.5}>
+                  {group.items.map((item) => (
+                    <Stack key={`${group.title}-${item.label}-${item.keys}`} direction="row" justifyContent="space-between" alignItems="center" spacing={2}>
+                      <Typography variant="body2">{item.label}</Typography>
+                      <Chip size="small" label={item.keys} />
+                    </Stack>
+                  ))}
+                </Stack>
+              </Box>
+            ))}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setShortcutsOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }
 function Thumbnails({ pdfDoc, currentPage, onSelect }: { pdfDoc: PDFDocumentProxy; currentPage: number; onSelect: (n: number) => void }) {
-  const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+  // Keep the DOM small on 200-page documents; thumbnails still render lazily via IntersectionObserver.
+  const windowSize = 24;
+  const half = Math.floor(windowSize / 2);
+  const start = Math.max(
+    1,
+    Math.min(currentPage - half, Math.max(1, pdfDoc.numPages - windowSize + 1)),
+  );
+  const end = Math.min(pdfDoc.numPages, start + windowSize - 1);
+  const pages = Array.from({ length: end - start + 1 }, (_, i) => start + i);
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
       {pages.map((n) => (
         <Thumbnail key={n} pdfDoc={pdfDoc} pageNumber={n} active={n === currentPage} onClick={() => onSelect(n)} />
       ))}
+      {pdfDoc.numPages > windowSize && (
+        <Typography variant="caption" sx={{ color: tokens.color.ink400, textAlign: 'center' }}>
+          Pages {start}–{end} of {pdfDoc.numPages}
+        </Typography>
+      )}
     </Box>
   );
 }
