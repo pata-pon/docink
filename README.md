@@ -13,7 +13,7 @@ See:
 - [docs/PLAN.md](docs/PLAN.md) — phased implementation plan
 - [docs/DECISIONS.md](docs/DECISIONS.md) — architecture decision records
 - [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) — unresolved items
-- [docs/DECISION_MODEL_LOOP.md](docs/DECISION_MODEL_LOOP.md) — local decision loop
+- [docs/ORCHESTRATION_LOOP.md](docs/ORCHESTRATION_LOOP.md) — local agent orchestration loop
 - [docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md) — local model roles and replacement policy
 - [docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md) — Linux desktop prerequisites and smoke tests
 - [docs/VISUAL_VALIDATION.md](docs/VISUAL_VALIDATION.md) — local visual-validation protocol

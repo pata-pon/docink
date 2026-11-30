@@ -38,20 +38,24 @@ Expected artifacts include an AppImage and/or `.deb` under `src-tauri/target/x86
 
 ## Platform-specific risk areas
 
-| Area | Risk | Decision-model check |
+| Area | Risk | Deterministic check |
 |---|---|---|
-| Pointer/stylus events | WebKitGTK may differ from Windows WebView2 | `noul`: "Does this change rely on Windows-only pointer behavior?" |
-| LibreOffice converter | Bundling path and detection differ | `noul`: "Is the Linux converter path unresolved?" |
-| SQLite plugin | Path and permissions differ | `noul`: "Could this change break cross-platform storage?" |
-| Bundle targets | Icons/dependencies vary by distro | `choice`: AppImage, deb, both, none |
-| Exports | Fonts and PDF rendering differ | `score`: low / medium / high parity risk |
+| Pointer/stylus events | WebKitGTK may differ from Windows WebView2 | Real Linux smoke test of pen pressure, coalesced events, and pinch zoom |
+| LibreOffice converter | PATH-only detection and shared temp/profile | Verify detection on AppImage/Flatpak/system installs and use an isolated profile |
+| SQLite plugin / paths | `file://` strings and absolute keys may break | Inspect `file_path` handling and use normalized document IDs |
+| Bundle targets | Icons/dependencies vary by distro | CI artifact check for AppImage and `.deb` |
+| Exports | Fonts and PDF rendering differ | Font-fallback export test on a Linux runner |
 
-## Decision gates
+## Escalation criteria
 
-Before patching Linux-specific code, require:
+There is no decision model and no probability gate. Stop and ask the user before any Linux-specific app-source patch. Continue autonomously only for docs, CI/config, scripts, deterministic checks, and read-only research.
 
-- `risk_of_editing_now.true` < 0.35
-- `linux_risk.true` < 0.35
-- Deterministic checks passed on the current branch
+Escalate when:
 
-If either risk is high, delegate read-only research or ask the user. Do not let probability alone approve a platform-specific patch.
+- The change would touch `src/**` or `src-tauri/src/**`.
+- Windows behavior or existing bundles could change.
+- A real Linux desktop smoke test is needed but the host is Windows; defer to CI.
+- A test/build failure is not already explained and fixed by an approved config change.
+- A new dependency, model download, account, hosted service, or uncertain license/credit is involved.
+
+See `docs/ORCHESTRATION_LOOP.md` for the full loop.

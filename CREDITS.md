@@ -44,6 +44,12 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | `tauri-plugin-fs` 2.7.1 | Dependency/source | Local crate source `file_path.rs:110-117` verified that `FilePath::Display` can emit a `file://` URL, informing save-path risk | Cargo registry crate `tauri-plugin-fs` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | Git worktrees | Tool | Merged three worker branches, preserved append-only credits/log, and committed the worktree-safe test fix | Local `git` installation | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | Vitest 3 | Tool | Deterministic test runner used to verify the worktree-safe setup-file resolution and nested-worktree exclusion | npm `vitest` | MIT | 2026-11-29 | `opencode` (Big Pickle) |
+| `qwen3.5:9b` | Vision-language model | Selected as the new default local visual-review model after head-to-head benchmark on this host; 9B, 262144 context, Q4_K_M, vision/tools/thinking, 6.6 GB | Ollama library (`qwen3.5`) | Apache-2.0 | 2026-11-29 | `opencode` (Big Pickle) |
+| `mimo-v2.6:9b` | Vision-language model | Benchmarked as a fast local vision alternative for the default-model recommendation | Ollama library (`mimo-v2.6`) | See model card | 2026-11-29 | `opencode` (Big Pickle) |
+| `gemma4:12b` | Vision-language model | Benchmarked as a local vision alternative for the default-model recommendation | Ollama library (`gemma4`) | See model card | 2026-11-29 | `opencode` (Big Pickle) |
+| PowerShell + System.Drawing screen capture | Tool | Captured the UI screenshot used in the local vision-model benchmark | Windows PowerShell 5.1 / .NET `System.Drawing` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| "Local Vision LLM Benchmark 2026" (`yourprivacysw.com`) | Documentation | Cross-checked local VLM latency ranking before recommending `qwen3.5:9b` | https://yourprivacysw.com/knowledge/llm_quality_performance_benchmark | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| "Local Vision LLMs Worth Running in 2026" (`sumguy.com`) | Documentation | Cross-checked 16 GB-VRAM VLM suitability before recommending `qwen3.5:9b` | https://sumguy.com/multimodal-llms-pixtral-llava-qwen-vl | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 
 ## Notes
 

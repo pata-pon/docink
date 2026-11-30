@@ -61,7 +61,7 @@
 - Phase 6 polish pass 2: dark color scheme via CSS custom properties, persistent toggle button and html data-color-scheme, system preference fallback, App dark tone mappings, docs/tests updated.
 - Phase 8 (tools and input): inline editable text boxes, wheel zoom, two-touch pinch zoom, stylus/cursor ink compatibility.
 - Remaining optional polish: desktop OS smoke test, keyboard shortcut help, undo granularity for typing.
-- Cross-platform decision loop: local `/decide` helper, DocInk command, Linux desktop smoke-test and AppImage/deb verification.
+- Cross-platform orchestration loop: local `/orchestrate` command, local visual review, Linux desktop smoke-test and AppImage/deb verification.
 - Next visual tasks: finalize any audit follow-ups.
 - Open & annotate 100MB/200-page PDF under 3s.
 - All annotation types survive save→reload round-trip.

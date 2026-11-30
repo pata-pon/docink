@@ -2,7 +2,8 @@
 """Local visual validation helper for DocInk.
 
 Sends one or more images to a local Ollama vision-language model and prints the
-model's response. Defaults to qwen3-vl:8b. No account, API key, or hosted service.
+model's response. Defaults to the locally benchmarked qwen3.5:9b. No account,
+API key, or hosted service.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import NoReturn
 
 DEFAULT_ENDPOINT = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-DEFAULT_MODEL = os.environ.get("VISION_MODEL", "qwen3-vl:8b")
+DEFAULT_MODEL = os.environ.get("VISION_MODEL", "qwen3.5:9b")
 
 
 def die(message: str) -> NoReturn:
@@ -41,6 +42,11 @@ def main() -> None:
     parser.add_argument("--prompt", required=True, help="question to ask about the image(s)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="local vision model")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT + "/api/generate", help="Ollama generate endpoint")
+    parser.add_argument(
+        "--think",
+        action="store_true",
+        help="allow model thinking; disabled by default for faster visual checks",
+    )
     args = parser.parse_args()
 
     body = {
@@ -48,6 +54,7 @@ def main() -> None:
         "prompt": args.prompt,
         "images": encode_images(args.image),
         "stream": False,
+        "think": args.think,
     }
     req = urllib.request.Request(
         args.endpoint,
