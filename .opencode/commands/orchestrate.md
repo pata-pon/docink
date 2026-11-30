@@ -21,7 +21,7 @@ Read `docs/ORCHESTRATION_LOOP.md`, `docs/BRANCHING.md`, `docs/LINUX_SUPPORT.md`,
 - The active branch is `master`, the **Windows development line**. Windows app-source edits in `src/**` and `src-tauri/src/**` are approved for Windows polish (shortcut help, undo granularity, large-document performance, Windows smoke test).
 - Linux parity work lives on `linux-parity`. Do not patch Linux parity on `master`, do not merge `linux-parity`, and do not switch branches without an explicit user request.
 - Any change that could alter Windows behavior must still be reported with exact evidence and deterministic check results.
-- Private remote: `origin` = `https://github.com/pata-pon/docink`. Push only when asked.
+- No Git remote is configured. Do not add one or publish code without an explicit user request.
 
 ## Autonomous lane
 

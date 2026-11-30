@@ -1,25 +1,25 @@
 # Branches and platform split
 
-Private remote: `https://github.com/pata-pon/docink` (private, HTTPS).
+There is **no Git remote configured**. Development is local on each machine:
 
-| Branch | Purpose | Primary host |
+| Branch | Purpose | Host |
 |---|---|---|
-| `master` | Windows development line. App-source edits are allowed for Windows polish only. | Windows (local machine) |
-| `linux-parity` | Linux parity work, starting from the hardening commit `b566e71`. | Linux machine |
+| `master` | Windows development line. Windows app-source polish is approved here. | Windows PC |
+| `linux-parity` | Snapshot of the cross-platform hardening work from `b566e71`; reference only. | Windows PC (local archive) |
+| new Linux-only repo | The annotator developed for Linux on the Omarchy machine. | Linux PC |
 
 ## Rules
 
-- Do **not** patch Linux parity on `master`. Send Linux-specific work to `linux-parity`.
-- Do **not** merge `linux-parity` into `master` until the Linux machine has built a bundle and passed a desktop smoke test.
-- Keep `CREDITS.md` and `docs/decision-log.jsonl` append-only on both branches.
-- Visual review stays local on the host that owns the branch. Default model: `qwen3.5:9b`; fallback: `qwen3-vl:8b`.
+- Do not patch Linux parity on `master`.
+- Do not merge `linux-parity` into `master`.
+- The Linux PC is a **separate local project**, not a clone of this one. Keep `CREDITS.md` and `docs/decision-log.jsonl` append-only there too.
+- Visual review stays local on the host that owns the code. Default model: `qwen3.5:9b`; fallback: `qwen3-vl:8b`.
 
 ## Windows (this machine)
 
 ```powershell
 cd "C:\Dev\Document Annotator"
 git status --short --branch
-git pull --ff-only origin master
 
 npm run lint
 npm run typecheck
@@ -28,17 +28,19 @@ npm test
 npm run tauri build
 ```
 
-## Linux machine
+## Linux PC (Omarchy)
 
-The repo is private, so the Linux machine needs GitHub credentials (a PAT with `repo` scope, an SSH key, or a deploy key). No account or cloud service is used by the decision/visual workflow itself.
+Install Orca, OpenCode, Ollama, and the Tauri prerequisites (see the setup answer in the conversation), then create a fresh local repo:
 
 ```bash
-git clone https://github.com/pata-pon/docink.git
-cd docink
-git checkout -b linux-parity origin/linux-parity
+mkdir -p ~/Projects/docink-linux
+cd ~/Projects/docink-linux
+git init -b main
+git config user.name "Your Name"
+git config user.email "you@localhost"
 ```
 
-Install the desktop build prerequisites from `docs/LINUX_SUPPORT.md`, then:
+Copy in the source files you want to start from, then:
 
 ```bash
 npm install
@@ -49,19 +51,24 @@ npm test
 npm run tauri build -- --target x86_64-unknown-linux-gnu
 ```
 
-Local visual review on the Linux machine:
+Local visual review on Wayland:
 
 ```bash
+sudo pacman -S grim slurp
+grim -g "$(slurp)" /tmp/docink-screen.png
 python3 scripts/vision-check.py --image /tmp/docink-screen.png --prompt "Describe the layout and any clipped controls."
 ```
 
-Artifacts to check: `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage` and `*.deb`.
+## Offline transfer, if you want the existing history
 
-## Pushing work
+With no remote, use a Git bundle on a USB stick or local network share:
 
 ```powershell
-git push origin master
-git push origin linux-parity
+git bundle create docink-linux.bundle linux-parity
 ```
 
-Never force-push either branch without telling the other host first.
+```bash
+git clone docink-linux.bundle docink-linux
+cd docink-linux
+git checkout -b linux-parity origin/linux-parity
+```

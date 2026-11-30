@@ -26,9 +26,9 @@ Research workers must return `file:line`, exact snippet, why it matters, and con
 | Branch | Purpose | Host |
 |---|---|---|
 | `master` | Windows development line; Windows app-source polish is approved | Windows |
-| `linux-parity` | Linux parity work from `b566e71`; build and smoke-test on Linux | Linux machine |
+| `linux-parity` | Snapshot of cross-platform work from `b566e71`; local archive only | Windows PC |
 
-See `docs/BRANCHING.md` for clone, build, and push commands. Do not patch Linux parity on `master` or merge the two branches until Linux validation passes.
+See `docs/BRANCHING.md` for local build and offline-transfer commands. There is no Git remote. Do not patch Linux parity on `master` or merge the two branches; the Linux PC is a separate local project.
 
 ## Safe autonomous lane
 
