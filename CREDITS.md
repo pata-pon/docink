@@ -32,6 +32,12 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | perfect-freehand | Library | Pressure-aware ink smoothing | npm `perfect-freehand` | MIT | prior DocInk work | prior agent |
 | Tesseract.js | Library | Optional handwriting OCR | npm `tesseract.js` | Apache-2.0 | prior DocInk work | prior agent |
 | mammoth / DOMPurify | Libraries | DOCX reflow rendering and sanitization | npm packages | MIT / Apache-2.0 | prior DocInk work | prior agent |
+| `d1-omni:latest` (audit invocation) | Decision model | Typed `noul`/`choice`/`score` probabilities for Linux parity risk and research priority via `scripts/decide.py --stdin` | Local Ollama library (`d1-omni`) | See model card | 2026-11-29 | `opencode` (Big Pickle) |
+| `scripts/decide.py` | Tool | Local typed-decision helper; two `--stdin` requests produced the reported probabilities | Repository script `scripts/decide.py` | Project source (Apache-2.0) | 2026-11-29 | `opencode` (Big Pickle) |
+| Ollama local runtime | Tool | Served `d1-omni` at `http://127.0.0.1:11434/v1/systemone`; no hosted service | Local `ollama` daemon | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| Python 3 standard library | Tool/runtime | Executed `scripts/decide.py` with `urllib`/`json` for local HTTP requests | Python standard library | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| `tauri-plugin-sql` 2.6.0 | Dependency/source | Local crate source `wrapper.rs:90-99,365-378` verified that `sqlite:docink.db` resolves under `app_config_dir` | Cargo registry crate `tauri-plugin-sql` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| `tauri-plugin-fs` 2.7.1 | Dependency/source | Local crate source `file_path.rs:110-117` verified that `FilePath::Display` can emit a `file://` URL, informing save-path risk | Cargo registry crate `tauri-plugin-fs` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 
 ## Notes
 
