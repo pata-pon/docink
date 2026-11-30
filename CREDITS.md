@@ -34,6 +34,8 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | mammoth / DOMPurify | Libraries | DOCX reflow rendering and sanitization | npm packages | MIT / Apache-2.0 | prior DocInk work | prior agent |
 | `d1-omni:latest` (visual-validation decision pass) | Decision model | Typed `noul`/`choice` decision on whether visual validation was required, which local model to use, and the next action | Ollama library (`d1-omni`) | See model card | 2026-11-29 | `opencode` worker (Big Pickle, `docink-visual-check`) |
 | `qwen3-vl:8b` (visual verification run) | Vision-language model | Verified `scripts/vision-check.py` on `src-tauri/icons/icon.png` and established the documented local visual-validation protocol | Ollama library (`qwen3-vl`) | See model card | 2026-11-29 | `opencode` worker (Big Pickle, `docink-visual-check`) |
+| Big Pickle (`opencode/big-pickle`) | Model | Verified/improved Linux CI workflow, fixed artifact path defect, ran lint/typecheck/test, updated docs and decision log | OpenCode model catalog | OpenCode provider terms | 2026-11-29 | `opencode` (worker task_4f24f9cd221a) |
+| `d1-omni:latest` | Decision model | Typed risk/validation decision before CI edits via local Ollama `/v1/systemone` | Ollama library (`d1-omni`) | See model card | 2026-11-29 | `opencode` (worker task_4f24f9cd221a) |
 
 ## Notes
 

@@ -22,7 +22,7 @@ npm test
 npm run tauri build -- --target x86_64-unknown-linux-gnu
 ```
 
-Expected artifacts include an AppImage and/or `.deb` under `src-tauri/target/release/bundle/`, depending on the host toolchain.
+Expected artifacts include an AppImage and/or `.deb` under `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/` when building with `--target x86_64-unknown-linux-gnu` (or `src-tauri/target/release/bundle/` for a native targetless build), depending on the host toolchain.
 
 ## Smoke-test checklist
 
