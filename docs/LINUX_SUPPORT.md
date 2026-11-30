@@ -24,6 +24,8 @@ npm run tauri build -- --target x86_64-unknown-linux-gnu
 
 Expected artifacts include an AppImage and/or `.deb` under `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/` when building with `--target x86_64-unknown-linux-gnu` (or `src-tauri/target/release/bundle/` for a native targetless build), depending on the host toolchain.
 
+DocInk probes `PATH`, common system install locations, and Flatpak for LibreOffice. Set `DOCINK_LIBREOFFICE` to a specific executable for an AppImage or other custom install. DOCX conversion uses a per-run temporary directory and an isolated LibreOffice profile.
+
 ## Smoke-test checklist
 
 - App launches from the built bundle, not only `npm run dev`.
@@ -38,13 +40,13 @@ Expected artifacts include an AppImage and/or `.deb` under `src-tauri/target/x86
 
 ## Platform-specific risk areas
 
-| Area | Risk | Deterministic check |
-|---|---|---|
-| Pointer/stylus events | WebKitGTK may differ from Windows WebView2 | Real Linux smoke test of pen pressure, coalesced events, and pinch zoom |
-| LibreOffice converter | PATH-only detection and shared temp/profile | Verify detection on AppImage/Flatpak/system installs and use an isolated profile |
-| SQLite plugin / paths | `file://` strings and absolute keys may break | Inspect `file_path` handling and use normalized document IDs |
-| Bundle targets | Icons/dependencies vary by distro | CI artifact check for AppImage and `.deb` |
-| Exports | Fonts and PDF rendering differ | Font-fallback export test on a Linux runner |
+| Area                  | Risk                                          | Deterministic check                                                              |
+| --------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
+| Pointer/stylus events | WebKitGTK may differ from Windows WebView2    | Real Linux smoke test of pen pressure, coalesced events, and pinch zoom          |
+| LibreOffice converter | PATH-only detection and shared temp/profile   | Verify detection on AppImage/Flatpak/system installs and use an isolated profile |
+| SQLite plugin / paths | `file://` strings and absolute keys may break | Inspect `file_path` handling and use normalized document IDs                     |
+| Bundle targets        | Icons/dependencies vary by distro             | CI artifact check for AppImage and `.deb`                                        |
+| Exports               | Fonts and PDF rendering differ                | Font-fallback export test on a Linux runner                                      |
 
 ## Escalation criteria
 

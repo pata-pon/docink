@@ -1,9 +1,10 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize, Clone)]
 pub struct DocumentPayload {
@@ -32,6 +33,120 @@ fn read_payload(path: PathBuf) -> Result<DocumentPayload, String> {
         size: metadata.len(),
         data_base64: BASE64.encode(data),
     })
+}
+
+#[derive(Clone)]
+struct LibreOfficeCommand {
+    program: PathBuf,
+    prefix: Vec<String>,
+}
+
+impl LibreOfficeCommand {
+    fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            prefix: Vec::new(),
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn with_prefix(program: impl Into<PathBuf>, prefix: &[&str]) -> Self {
+        Self {
+            program: program.into(),
+            prefix: prefix.iter().map(|part| (*part).to_string()).collect(),
+        }
+    }
+
+    fn version_ok(&self) -> bool {
+        Command::new(&self.program)
+            .args(&self.prefix)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+}
+
+fn libreoffice_candidates() -> Vec<LibreOfficeCommand> {
+    let mut candidates = Vec::new();
+
+    if let Some(override_path) = std::env::var_os("DOCINK_LIBREOFFICE") {
+        candidates.push(LibreOfficeCommand::new(PathBuf::from(override_path)));
+    }
+
+    for name in ["soffice", "libreoffice", "soffice.exe", "libreoffice.exe"] {
+        candidates.push(LibreOfficeCommand::new(name));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for path in [
+            "/usr/bin/soffice",
+            "/usr/local/bin/soffice",
+            "/usr/bin/libreoffice",
+            "/usr/lib/libreoffice/program/soffice",
+            "/opt/libreoffice/program/soffice",
+            "/snap/bin/libreoffice",
+        ] {
+            candidates.push(LibreOfficeCommand::new(path));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(LibreOfficeCommand::new(
+                PathBuf::from(home).join(".local/bin/soffice"),
+            ));
+            candidates.push(LibreOfficeCommand::with_prefix(
+                "flatpak",
+                &["run", "org.libreoffice.LibreOffice"],
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        for env_name in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(root) = std::env::var_os(env_name) {
+                candidates.push(LibreOfficeCommand::new(
+                    PathBuf::from(root).join("LibreOffice/program/soffice.exe"),
+                ));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    candidates.push(LibreOfficeCommand::new(
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    ));
+
+    candidates
+}
+
+fn find_libreoffice() -> Option<LibreOfficeCommand> {
+    libreoffice_candidates()
+        .into_iter()
+        .find(|candidate| candidate.version_ok())
+}
+
+fn conversion_dir() -> Result<PathBuf, String> {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
+    let user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let prefix = if user.is_empty() {
+        "docink-convert".to_string()
+    } else {
+        format!("docink-convert-{}", user)
+    };
+    let dir = std::env::temp_dir().join(format!("{}-{}-{}", prefix, std::process::id(), nanos));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
 #[tauri::command]
@@ -64,46 +179,34 @@ fn read_document(path: String) -> Result<DocumentPayload, String> {
 
 #[tauri::command]
 fn has_libreoffice() -> bool {
-    ["soffice", "libreoffice", "soffice.exe", "libreoffice.exe"]
-        .iter()
-        .any(|bin| {
-            Command::new(bin)
-                .arg("--version")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        })
+    find_libreoffice().is_some()
 }
 
 #[tauri::command]
 async fn convert_docx_to_pdf(input_path: String) -> Result<DocumentPayload, String> {
-    let bin = ["soffice", "libreoffice", "soffice.exe", "libreoffice.exe"]
-        .iter()
-        .find(|b| {
-            Command::new(b)
-                .arg("--version")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        })
-        .ok_or_else(|| "LibreOffice not found".to_string())?;
+    let bin = find_libreoffice().ok_or_else(|| "LibreOffice not found".to_string())?;
 
-    let temp_dir = std::env::temp_dir().join("docink_convert");
-    fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    let temp_dir = conversion_dir()?;
+    let profile_dir = temp_dir.join("lo-profile");
+    let cache_dir = profile_dir.join("cache");
+    fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
-    let output = Command::new(bin)
-        .args([
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            temp_dir.to_string_lossy().as_ref(),
-            &input_path,
-        ])
+    let mut command = Command::new(&bin.program);
+    command.args(&bin.prefix);
+    let output = command
+        .args(["--headless", "--convert-to", "pdf", "--outdir"])
+        .arg(&temp_dir)
+        .arg(&input_path)
+        .env("HOME", &profile_dir)
+        .env("USERPROFILE", &profile_dir)
+        .env("APPDATA", &profile_dir)
+        .env("XDG_CONFIG_HOME", &profile_dir)
+        .env("XDG_CACHE_HOME", &cache_dir)
         .output()
         .map_err(|e| e.to_string())?;
 
     if !output.status.success() {
+        let _ = fs::remove_dir_all(&temp_dir);
         return Err(String::from_utf8_lossy(&output.stderr).to_string());
     }
 
@@ -112,8 +215,9 @@ async fn convert_docx_to_pdf(input_path: String) -> Result<DocumentPayload, Stri
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "document".to_string());
     let pdf_path = temp_dir.join(format!("{}.pdf", stem));
-
-    read_payload(pdf_path)
+    let result = read_payload(pdf_path);
+    let _ = fs::remove_dir_all(&temp_dir);
+    result
 }
 
 #[tauri::command]
@@ -124,7 +228,13 @@ fn pick_save_path(app: tauri::AppHandle, default_name: String) -> Result<Option<
         .file()
         .set_file_name(&default_name)
         .blocking_save_file();
-    Ok(path.map(|p| p.to_string()))
+    match path {
+        Some(p) => {
+            let path = p.into_path().map_err(|e| e.to_string())?;
+            Ok(Some(path.to_string_lossy().to_string()))
+        }
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]

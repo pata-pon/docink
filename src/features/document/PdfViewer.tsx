@@ -1,4 +1,5 @@
 import * as dbLib from '../../lib/db';
+import { documentKey } from '../../lib/documentKey';
 import Tesseract from 'tesseract.js';
 import { useRef, useState, useEffect, useCallback, type ReactNode } from 'react';
 import {
@@ -198,7 +199,6 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   const pinchDistanceRef = useRef<number | null>(null);
   const pinchScaleRef = useRef<number | null>(null);
   const isPinchingRef = useRef(false);
-  const penActiveUntilRef = useRef(0);
   const rafRef = useRef<number | null>(null);
 
   // drawing creation
@@ -264,7 +264,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       if (documentPath) {
         void (async () => {
           try {
-            const state = await dbLib.loadDocumentState(documentPath);
+            const key = documentKey(documentPath);
+            const state =
+              (await dbLib.loadDocumentState(key)) ?? (await dbLib.loadDocumentState(documentPath));
             let arr: PdfAnnotation[] = [];
             if (state) {
               arr = state.annotations.map((s) => {
@@ -278,7 +280,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
               if (state.currentPage > 0) setPageNumber(state.currentPage);
               if (state.zoom > 0) setScale(state.zoom);
             } else {
-              const raw = localStorage.getItem(`docink.annotations.${documentPath}`);
+              const raw =
+                localStorage.getItem(`docink.annotations.${key}`) ??
+                localStorage.getItem(`docink.annotations.${documentPath}`);
               if (raw) arr = JSON.parse(raw) as PdfAnnotation[];
             }
             const map = new Map<number, PdfAnnotation[]>();
@@ -319,12 +323,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   useEffect(() => {
     annotationsByPageRef.current.set(pageNumber, annotations);
     if (!documentPath) return;
+    const key = documentKey(documentPath);
     const all: PdfAnnotation[] = [];
     annotationsByPageRef.current.forEach((arr) => all.push(...arr));
-    try { localStorage.setItem(`docink.annotations.${documentPath}`, JSON.stringify(all)); } catch { /* ignore */ }
+    try { localStorage.setItem(`docink.annotations.${key}`, JSON.stringify(all)); } catch { /* ignore */ }
     if (dbLib.isTauri()) {
       const state = {
-        documentId: documentPath,
+        documentId: key,
         annotations: all.map((a) => ({ id: a.id, pageNumber: a.pageNumber, kind: a.kind, data: JSON.stringify(a) })),
         currentPage: pageNumber,
         zoom: scale,
@@ -490,8 +495,6 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         return;
       }
     }
-
-    if (e.pointerType === 'touch' && Date.now() < penActiveUntilRef.current) return;    if (e.pointerType === 'pen') penActiveUntilRef.current = Date.now() + 500;
 
     // pan (scroll handled by container; nothing)
     if (t === 'pan') return;
@@ -1066,8 +1069,10 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (!documentPath) return;
     void (async () => {
       try {
+        const key = documentKey(documentPath);
         if (dbLib.isTauri()) {
-          const snaps = await dbLib.loadSnapshots(documentPath);
+          const snaps =
+            (await dbLib.loadSnapshots(key)) ?? (await dbLib.loadSnapshots(documentPath));
           if (snaps && snaps.length > 0) {
             const converted = snaps.map((s) => ({
               id: s.id,
@@ -1081,7 +1086,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
             return;
           }
         }
-        const raw = localStorage.getItem(`docink.versions.${documentPath}`);
+        const raw =
+          localStorage.getItem(`docink.versions.${key}`) ??
+          localStorage.getItem(`docink.versions.${documentPath}`);
         if (raw) setVersions(JSON.parse(raw));
       } catch { /* ignore */ }
     })();
@@ -1089,13 +1096,14 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
 
   useEffect(() => {
     if (!documentPath) return;
-    try { localStorage.setItem(`docink.versions.${documentPath}`, JSON.stringify(versions)); } catch { /* ignore */ }
+    const key = documentKey(documentPath);
+    try { localStorage.setItem(`docink.versions.${key}`, JSON.stringify(versions)); } catch { /* ignore */ }
     if (dbLib.isTauri()) {
       // Best-effort sync latest snapshots
       for (const v of versions) {
         void dbLib.saveSnapshot({
           id: v.id,
-          documentId: documentPath,
+          documentId: key,
           createdAt: v.createdAt,
           annotations: v.annotations.map((a) => ({ id: a.id, pageNumber: a.pageNumber, kind: a.kind, data: JSON.stringify(a) })),
         });

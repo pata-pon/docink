@@ -2,6 +2,9 @@ import type { PageViewport } from 'pdfjs-dist/types/src/display/display_utils';
 import type { PdfAnnotation } from '../features/document/PdfViewer';
 import { getStroke } from 'perfect-freehand';
 
+export const ANNOTATION_FONT_STACK =
+  '"Noto Sans", "DejaVu Sans", "Liberation Sans", Arial, sans-serif';
+
 export function drawAnnotation(
   ctx: CanvasRenderingContext2D,
   ann: PdfAnnotation,
@@ -79,7 +82,7 @@ export function drawAnnotation(
     const [x, y] = vp.convertToViewportPoint(ann.position.x, ann.position.y);
     ctx.globalAlpha = 1;
     ctx.fillStyle = ann.color;
-    ctx.font = `${ann.fontSize * scaleNow}px sans-serif`;
+    ctx.font = `${ann.fontSize * scaleNow}px ${ANNOTATION_FONT_STACK}`;
     ctx.fillText(ann.text, x, y);
   }
   if (selected) {
