@@ -32,6 +32,8 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | perfect-freehand | Library | Pressure-aware ink smoothing | npm `perfect-freehand` | MIT | prior DocInk work | prior agent |
 | Tesseract.js | Library | Optional handwriting OCR | npm `tesseract.js` | Apache-2.0 | prior DocInk work | prior agent |
 | mammoth / DOMPurify | Libraries | DOCX reflow rendering and sanitization | npm packages | MIT / Apache-2.0 | prior DocInk work | prior agent |
+| Big Pickle (`opencode/big-pickle`) | Model | Verified/improved Linux CI workflow, fixed artifact path defect, ran lint/typecheck/test, updated docs and decision log | OpenCode model catalog | OpenCode provider terms | 2026-11-29 | `opencode` (worker task_4f24f9cd221a) |
+| `d1-omni:latest` | Decision model | Typed risk/validation decision before CI edits via local Ollama `/v1/systemone` | Ollama library (`d1-omni`) | See model card | 2026-11-29 | `opencode` (worker task_4f24f9cd221a) |
 
 ## Notes
 
