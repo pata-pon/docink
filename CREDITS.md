@@ -42,6 +42,8 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | Python 3 standard library | Tool/runtime | Executed `scripts/decide.py` with `urllib`/`json` for local HTTP requests | Python standard library | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | `tauri-plugin-sql` 2.6.0 | Dependency/source | Local crate source `wrapper.rs:90-99,365-378` verified that `sqlite:docink.db` resolves under `app_config_dir` | Cargo registry crate `tauri-plugin-sql` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | `tauri-plugin-fs` 2.7.1 | Dependency/source | Local crate source `file_path.rs:110-117` verified that `FilePath::Display` can emit a `file://` URL, informing save-path risk | Cargo registry crate `tauri-plugin-fs` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| Git worktrees | Tool | Merged three worker branches, preserved append-only credits/log, and committed the worktree-safe test fix | Local `git` installation | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| Vitest 3 | Tool | Deterministic test runner used to verify the worktree-safe setup-file resolution and nested-worktree exclusion | npm `vitest` | MIT | 2026-11-29 | `opencode` (Big Pickle) |
 
 ## Notes
 

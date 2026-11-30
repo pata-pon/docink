@@ -26,6 +26,8 @@ Recommended questions:
 - `linux_risk` (`noul`): would this change harm Linux parity?
 - `validation_target` (`choice`): lint/typecheck/build/test/webview smoke/tauri bundle
 
-Delegation clause: subagents are read-only and must return `file:line`, exact snippet, why it matters, and confidence. The main agent merges findings, then re-runs `/decide`. Do not edit during research loops. Proceed automatically only when the top answer probability is >= 0.65 and `risk_of_editing_now.true` < 0.35; otherwise ask the user.
+Delegation clause: subagents are read-only and must return `file:line`, exact snippet, why it matters, and confidence. The main agent merges findings, then re-runs `/decide`. Do not edit during research loops. Raw `noul` is `P(true)`. Proceed automatically only when top probability >= 0.65, top confidence >= 0.60, `P(risk_of_editing_now = true)` < 0.35, and for platform work `P(linux_risk = true)` < 0.35; otherwise ask the user.
 
 After every edit, run deterministic checks and append one line to `docs/decision-log.jsonl` with timestamp, question, answer, probability, action taken, and result. Probabilities below 0.6 are weak signals, not correctness guarantees.
+
+For continuous autonomous operation, use `/decision`. It applies the safe-lane and escalation criteria in `docs/DECISION_MODEL_LOOP.md`; app-source Linux parity patches always require explicit user approval.

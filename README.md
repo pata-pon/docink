@@ -16,6 +16,7 @@ See:
 - [docs/DECISION_MODEL_LOOP.md](docs/DECISION_MODEL_LOOP.md) — local decision loop
 - [docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md) — local model roles and replacement policy
 - [docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md) — Linux desktop prerequisites and smoke tests
+- [docs/VISUAL_VALIDATION.md](docs/VISUAL_VALIDATION.md) — local visual-validation protocol
 - [CREDITS.md](CREDITS.md) — credits for works used during generation
 
 ## One-line summary

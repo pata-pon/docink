@@ -17,7 +17,7 @@ evidence → /decide → chosen bounded action → agent/subagents execute → d
 
 1. **Gather evidence:** file paths, snippets, last diff, lint/typecheck/test/build results, target OS.
 2. **Ask typed questions:** `delegation_action`, `parallelism`, `next_action`, `risk_of_editing_now`, `linux_risk`, `validation_target`.
-3. **Act only inside thresholds:** top answer >= 0.65 and `risk_of_editing_now.true` < 0.35.
+3. **Act only inside thresholds:** top answer >= 0.65, top answer `confidence` >= 0.60, `P(risk_of_editing_now = true)` < 0.35, and for platform work `P(linux_risk = true)` < 0.35. Raw `noul` is `P(true)`, not `P(false)`.
 4. **Delegate if chosen:** subagents are read-only and return `file:line`, exact snippet, why it matters, confidence.
 5. **Verify deterministically:** lint, typecheck, build, test, Tauri build, then desktop smoke test.
 6. **Log:** append one JSON line per decision to `docs/decision-log.jsonl`.
@@ -126,3 +126,39 @@ Orca reports these installed agents: `opencode`, `opencode2`, `claude`, `pi`, `h
 | Automation / bot handoff | `hermes` | Long-running checks, scheduled smoke tests, bot-style handoffs | Use only when a durable worker is actually needed |
 
 Preferred pattern: keep `opencode` as main, spawn read-only research subagents inside the loop, and use `opencode2` or `claude` as a separate review pass after the decision model approves a patch. Avoid two agents editing the same worktree at once.
+
+## Autonomous action and review-escalation criteria
+
+The Orca agent may continue **autonomously** only inside the safe lane below. It must stay on `opencode` / Big Pickle, use local `d1-omni` for decisions and local `qwen3-vl:8b` for visual checks, and keep every model/tool contribution in `CREDITS.md`.
+
+### Safe autonomous lane
+
+- Docs, command files, scripts, CI/config, `CREDITS.md`, and `docs/decision-log.jsonl` edits that do not change app behavior.
+- Deterministic checks: lint, typecheck, build, test, and Tauri build where the host supports them.
+- Read-only research in child worktrees, returning `file:line`, snippet, why it matters, and confidence.
+- Local model invocations through `scripts/decide.py` and `scripts/vision-check.py`.
+
+### Required before acting without asking
+
+1. Top action probability >= 0.65.
+2. Top answer confidence >= 0.60.
+3. `P(risk_of_editing_now = true)` < 0.35.
+4. For Linux/platform work, `P(linux_risk = true)` < 0.35.
+5. Lint, typecheck, build, and test pass on the affected worktree.
+6. The edit stays in the safe lane, and CREDITS/log are updated.
+
+### Escalate to the user instead
+
+Stop editing, report evidence and probabilities, and ask a direct question when **any** of these is true:
+
+- Any decision gate in the list above fails, or confidence is below 0.60.
+- Two decision passes disagree, unless the user has already explicitly overridden them.
+- The proposed change touches app source (`src/**` or `src-tauri/src/**`) for Linux parity. That still needs explicit user approval.
+- A change could alter Windows behavior, existing bundles, Tauri permissions/CSP, file-system scope, updater/signing, or telemetry.
+- A test or build fails for a reason that is not already explained and fixed by an approved config change.
+- A real Linux desktop smoke test is required but the available host is Windows.
+- A new dependency, model download, or hosted/account-based service is proposed.
+- Replacing the default decision model or visual model is proposed, even if a benchmark looks better.
+- A license, source, or credit entry is uncertain.
+
+Use `/decision` in Orca to start this autonomous policy loop. `/docink-decide` remains the lower-level, single-pass decision command.
