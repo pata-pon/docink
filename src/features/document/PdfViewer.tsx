@@ -1,0 +1,1890 @@
+import * as dbLib from '../../lib/db';
+import Tesseract from 'tesseract.js';
+import { useRef, useState, useEffect, useCallback, type ReactNode } from 'react';
+import {
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Divider,
+  InputBase,
+  ListItemIcon,
+  ListItemText,
+  Menu,
+  MenuItem,
+  Popover,
+  Slider,
+  Stack,
+  Switch,
+  Tooltip,
+  Typography,
+  useMediaQuery,
+} from '@mui/material';
+import {
+  AddRounded,
+  ArrowRightAltRounded,
+  ArticleRounded,
+  AutoFixOffRounded,
+  BorderColorRounded,
+  CameraAltRounded,
+  CircleOutlined,
+  CropSquareRounded,
+  DeleteOutlineRounded,
+  DeleteSweepRounded,
+  DocumentScannerRounded,
+  EditRounded,
+  FileDownloadRounded,
+  FolderOpenRounded,
+  HorizontalRuleRounded,
+  ImageRounded,
+  InterestsRounded,
+  MoreHorizRounded,
+  MoreVertRounded,
+  KeyboardArrowLeftRounded,
+  KeyboardArrowRightRounded,
+  NearMeRounded,
+  PaletteRounded,
+  PanToolRounded,
+  PictureAsPdfRounded,
+  RedoRounded,
+  RemoveRounded,
+  RestoreRounded,
+  SaveRounded,
+  TextFieldsRounded,
+  UndoRounded,
+} from '@mui/icons-material';
+import { ToolButton, ToolbarDivider, ToolbarSpacer, Swatch } from '../../components/ui/toolbar';
+import { tokens } from '../../theme';
+import { drawAnnotation, pointToSegment } from '../../lib/annotationRender';
+import * as exportLib from '../../lib/export';
+import { pickSavePath, saveTextFile, saveBinaryFile, pickJsonFile } from '../../lib/tauriCommands';
+import * as pdfjsLib from 'pdfjs-dist';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
+import type { PageViewport } from 'pdfjs-dist/types/src/display/display_utils';
+import type { RenderTask } from 'pdfjs-dist/types/src/display/api';
+import { getStroke } from 'perfect-freehand';
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+type Tool = 'select' | 'pan' | 'pen' | 'highlighter' | 'eraser' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text';
+
+type MenuKey = 'shapes' | 'ink' | 'export' | 'snapshots' | 'more';
+
+interface ToolDef {
+  tool: Tool;
+  label: string;
+  shortcut: string;
+  icon: ReactNode;
+}
+
+const TOOL_DEFS: ToolDef[] = [
+  { tool: 'select', label: 'Select', shortcut: 'V', icon: <NearMeRounded fontSize="small" /> },
+  { tool: 'pen', label: 'Pen', shortcut: 'P', icon: <EditRounded fontSize="small" /> },
+  { tool: 'highlighter', label: 'Highlighter', shortcut: 'H', icon: <BorderColorRounded fontSize="small" /> },
+  { tool: 'eraser', label: 'Eraser', shortcut: 'E', icon: <AutoFixOffRounded fontSize="small" /> },
+  { tool: 'text', label: 'Text', shortcut: 'T', icon: <TextFieldsRounded fontSize="small" /> },
+  { tool: 'pan', label: 'Pan', shortcut: 'Space', icon: <PanToolRounded fontSize="small" /> },
+];
+
+const SHAPE_DEFS: ToolDef[] = [
+  { tool: 'rect', label: 'Rectangle', shortcut: 'R', icon: <CropSquareRounded fontSize="small" /> },
+  { tool: 'ellipse', label: 'Ellipse', shortcut: 'O', icon: <CircleOutlined fontSize="small" /> },
+  { tool: 'line', label: 'Line', shortcut: 'L', icon: <HorizontalRuleRounded fontSize="small" /> },
+  { tool: 'arrow', label: 'Arrow', shortcut: 'A', icon: <ArrowRightAltRounded fontSize="small" /> },
+];
+
+
+interface Pt { x: number; y: number; pressure: number }
+
+interface BaseAnn {
+  id: string;
+  pageNumber: number;
+  kind: string;
+}
+
+interface InkAnn extends BaseAnn {
+  kind: 'ink';
+  tool: 'pen' | 'highlighter';
+  color: string;
+  width: number; // page units
+  opacity: number;
+  points: { x: number; y: number; pressure: number }[];
+}
+
+interface ShapeAnn extends BaseAnn {
+  kind: 'rect' | 'ellipse';
+  bbox: [number, number, number, number]; // x,y,w,h (page units)
+  strokeColor: string;
+  fillColor: string | null;
+  width: number; // page units
+  opacity: number;
+}
+
+interface LineAnn extends BaseAnn {
+  kind: 'line' | 'arrow';
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+  color: string;
+  width: number; // page units
+  opacity: number;
+}
+
+interface TextAnn extends BaseAnn {
+  kind: 'text';
+  position: { x: number; y: number }; // page units
+  text: string;
+  color: string;
+  fontSize: number; // page units
+}
+
+type PdfAnnotation = InkAnn | ShapeAnn | LineAnn | TextAnn;
+
+interface PdfViewerProps {
+  fileUrl: string;
+  fileName: string;
+  documentPath?: string;
+}
+
+export type { PdfAnnotation };
+
+export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState(0);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [scale, setScale] = useState(1.2);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [tool, setTool] = useState<Tool>('select');
+  const [color, setColor] = useState<string>(tokens.color.ink950);
+  const [width, setWidth] = useState(4);
+  const [highlightColor, setHighlightColor] = useState<string>(tokens.color.amber500);
+  const [ocrEnabled, setOcrEnabled] = useState(() => localStorage.getItem('docink.ocr') === 'true');
+  useEffect(() => { localStorage.setItem('docink.ocr', String(ocrEnabled)); }, [ocrEnabled]);
+
+  // annotations for current page
+  const annotationsByPageRef = useRef<Map<number, PdfAnnotation[]>>(new Map());
+  const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
+  const selectedIdRef = useRef<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const textEditSnapshotRef = useRef<PdfAnnotation[] | null>(null);
+
+  interface VersionSnapshot { id: string; createdAt: string; annotations: PdfAnnotation[] }
+  const [versions, setVersions] = useState<VersionSnapshot[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{ key: MenuKey; el: HTMLElement } | null>(null);
+  const compact = useMediaQuery('(max-width:899px)');
+  const openMenu = (key: MenuKey) => (event: { currentTarget: HTMLElement }) => setMenuAnchor({ key, el: event.currentTarget });
+  const closeMenu = () => setMenuAnchor(null);
+
+  const historyPastRef = useRef<PdfAnnotation[][]>([]);
+  const historyFutureRef = useRef<PdfAnnotation[][]>([]);
+  const dragSnapshotRef = useRef<PdfAnnotation[] | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const pageRef = useRef<PDFPageProxy | null>(null);
+  const viewportRef = useRef<PageViewport | null>(null);
+  const renderTaskRef = useRef<RenderTask | null>(null);
+
+  const toolRef = useRef(tool);
+  const colorRef = useRef(color);
+  const widthRef = useRef(width);
+  const highlightColorRef = useRef(highlightColor);
+  const scaleRef = useRef(scale);
+  const touchPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchDistanceRef = useRef<number | null>(null);
+  const pinchScaleRef = useRef<number | null>(null);
+  const isPinchingRef = useRef(false);
+  const penActiveUntilRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+
+  // drawing creation
+  const drawingRef = useRef(false);
+  const activeStartRef = useRef<{ x: number; y: number } | null>(null); // pdf/page
+  const activeEndRef = useRef<{ x: number; y: number } | null>(null);
+
+
+  // activeScreenEnd removed
+  const activeInkRef = useRef<Pt[]>([]); // screen points
+  const activeInkPdfRef = useRef<Pt[]>([]);
+
+  // selection drag
+  const dragModeRef = useRef<'none' | 'move' | 'resize'>('none');
+  const dragHandleRef = useRef<string | null>(null);
+  const dragStartPdfRef = useRef<{ x: number; y: number } | null>(null);
+  const dragOrigAnnRef = useRef<PdfAnnotation | null>(null);
+
+  useEffect(() => { toolRef.current = tool; }, [tool]);
+  useEffect(() => { colorRef.current = color; }, [color]);
+  useEffect(() => { widthRef.current = width; }, [width]);
+  highlightColorRef.current = highlightColor;
+  useEffect(() => { scaleRef.current = scale; }, [scale]);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
+
+  const commitAnnotations = useCallback((next: PdfAnnotation[], prevOverride?: PdfAnnotation[]) => {
+    const prev = prevOverride ?? annotations;
+    historyPastRef.current = [...historyPastRef.current, prev].slice(-50);
+    historyFutureRef.current = [];
+    setAnnotations(next);
+  }, [annotations]);
+
+  const undo = useCallback(() => {
+    const past = historyPastRef.current;
+    if (past.length === 0) return;
+    const prev = past[past.length - 1];
+    historyPastRef.current = past.slice(0, -1);
+    historyFutureRef.current = [annotations, ...historyFutureRef.current];
+    setAnnotations(prev);
+  }, [annotations]);
+
+  const redo = useCallback(() => {
+    const future = historyFutureRef.current;
+    if (future.length === 0) return;
+    const next = future[0];
+    historyFutureRef.current = future.slice(1);
+    historyPastRef.current = [...historyPastRef.current, annotations];
+    setAnnotations(next);
+  }, [annotations]);
+
+  // load pdf
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const loadingTask = pdfjsLib.getDocument(fileUrl);
+    loadingTask.promise.then((doc) => {
+      if (cancelled) return;
+      setPdfDoc(doc);
+      setNumPages(doc.numPages);
+      setPageNumber(1);
+      setLoading(false);
+      if (documentPath) {
+        void (async () => {
+          try {
+            const state = await dbLib.loadDocumentState(documentPath);
+            let arr: PdfAnnotation[] = [];
+            if (state) {
+              arr = state.annotations.map((s) => {
+                try {
+                  const a = JSON.parse(s.data) as PdfAnnotation;
+                  return { ...a, id: s.id, pageNumber: s.pageNumber, kind: s.kind as PdfAnnotation['kind'] };
+                } catch {
+                  return null;
+                }
+              }).filter(Boolean) as PdfAnnotation[];
+              if (state.currentPage > 0) setPageNumber(state.currentPage);
+              if (state.zoom > 0) setScale(state.zoom);
+            } else {
+              const raw = localStorage.getItem(`docink.annotations.${documentPath}`);
+              if (raw) arr = JSON.parse(raw) as PdfAnnotation[];
+            }
+            const map = new Map<number, PdfAnnotation[]>();
+            for (const a of arr) {
+              const list = map.get(a.pageNumber) || [];
+              list.push(a);
+              map.set(a.pageNumber, list);
+            }
+            annotationsByPageRef.current = map;
+            setAnnotations(map.get(state?.currentPage || 1) || map.get(1) || []);
+          } catch { /* ignore */ }
+        })();
+      }
+    }).catch((e) => {
+      if (cancelled) return;
+      setError(String(e));
+      setLoading(false);
+    });
+    return () => { cancelled = true; loadingTask.destroy(); };
+  }, [fileUrl, documentPath]);
+
+  // page change load annotations
+  useEffect(() => {
+    annotationsByPageRef.current.set(pageNumber, annotations);
+    // load new page only if different? We set from map on page change; avoid clobbering.
+  }, [annotations, pageNumber]);
+
+  // Better: load on pageNumber change
+  useEffect(() => {
+    const existing = annotationsByPageRef.current.get(pageNumber) || [];
+    setAnnotations(existing);
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    setSelectedId(null);
+  }, [pageNumber, pdfDoc]);
+
+  // persist annotations map whenever annotations change
+  useEffect(() => {
+    annotationsByPageRef.current.set(pageNumber, annotations);
+    if (!documentPath) return;
+    const all: PdfAnnotation[] = [];
+    annotationsByPageRef.current.forEach((arr) => all.push(...arr));
+    try { localStorage.setItem(`docink.annotations.${documentPath}`, JSON.stringify(all)); } catch { /* ignore */ }
+    if (dbLib.isTauri()) {
+      const state = {
+        documentId: documentPath,
+        annotations: all.map((a) => ({ id: a.id, pageNumber: a.pageNumber, kind: a.kind, data: JSON.stringify(a) })),
+        currentPage: pageNumber,
+        zoom: scale,
+        modifiedAt: new Date().toISOString(),
+      };
+      void dbLib.saveDocumentState(state);
+    }
+  }, [annotations, pageNumber, documentPath, scale]);
+
+  const goPrev = useCallback(() => setPageNumber((p) => Math.max(1, p - 1)), []);
+  const goNext = useCallback(() => setPageNumber((p) => Math.min(numPages, p + 1)), [numPages]);
+  const zoomIn = useCallback(() => setScale((s) => Math.min(4, +(s + 0.2).toFixed(2))), []);
+  const zoomOut = useCallback(() => setScale((s) => Math.max(0.4, +(s - 0.2).toFixed(2))), []);
+
+  const renderOverlayNow = useCallback(() => {
+    const canvas = overlayRef.current;
+    const vp = viewportRef.current;
+    if (!canvas || !vp) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const ann of annotations) {
+      drawAnnotation(ctx, ann, vp, scale, selectedId === ann.id);
+    }
+    // active ink
+    if (activeInkRef.current.length > 1 && (toolRef.current === 'pen' || toolRef.current === 'highlighter')) {
+      const screenPts = activeInkRef.current;
+      const t = toolRef.current;
+      const colorNow = t === 'highlighter' ? highlightColorRef.current : colorRef.current;
+      const widthNow = t === 'highlighter' ? widthRef.current * 4 : widthRef.current;
+      const outline = getStroke(screenPts.map(p => [p.x, p.y, p.pressure]), {
+        size: widthNow, thinning: 0.55, smoothing: 0.5, streamline: 0.55,
+        easing: (x: number) => x, start: { taper: 0, cap: true }, end: { taper: 0, cap: true },
+      });
+      if (outline.length > 0) {
+        ctx.beginPath();
+        ctx.moveTo(outline[0][0], outline[0][1]);
+        for (let i = 1; i < outline.length; i++) ctx.lineTo(outline[i][0], outline[i][1]);
+        ctx.closePath();
+        ctx.globalAlpha = t === 'highlighter' ? 0.35 : 1;
+        ctx.fillStyle = colorNow;
+        ctx.globalCompositeOperation = t === 'highlighter' ? 'multiply' : 'source-over';
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    }
+    // active shape preview
+    if (activeStartRef.current && activeEndRef.current) {
+      const [sx, sy] = vp.convertToViewportPoint(activeStartRef.current.x, activeStartRef.current.y);
+      const [ex, ey] = vp.convertToViewportPoint(activeEndRef.current.x, activeEndRef.current.y);
+      ctx.strokeStyle = colorRef.current;
+      ctx.lineWidth = widthRef.current;
+      ctx.globalAlpha = 0.8;
+      if (toolRef.current === 'rect') {
+        ctx.strokeRect(Math.min(sx, ex), Math.min(sy, ey), Math.abs(ex - sx), Math.abs(ey - sy));
+      } else if (toolRef.current === 'ellipse') {
+        ctx.beginPath();
+        ctx.ellipse((sx + ex) / 2, (sy + ey) / 2, Math.abs(ex - sx) / 2, Math.abs(ey - sy) / 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (toolRef.current === 'line' || toolRef.current === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }, [annotations, selectedId, scale]);
+
+  const scheduleDraw = useCallback(() => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => renderOverlayNow());
+  }, [renderOverlayNow]);
+
+  useEffect(() => { renderOverlayNow(); }, [annotations, selectedId, scale, renderOverlayNow]);
+
+  // pdf render
+  useEffect(() => {
+    if (!pdfDoc || !canvasRef.current) return;
+    let cancelled = false;
+    const run = async () => {
+      const page = await pdfDoc.getPage(pageNumber);
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale });
+      const canvas = canvasRef.current!;
+      const ctx = canvas.getContext('2d')!;
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+      pageRef.current = page;
+      viewportRef.current = viewport;
+      if (renderTaskRef.current) { try { renderTaskRef.current.cancel(); } catch (e) { void e; } }
+      const task = page.render({ canvasContext: ctx, viewport });
+      renderTaskRef.current = task;
+      try { await task.promise; } catch (e) { void e; }
+      if (overlayRef.current) {
+        overlayRef.current.width = canvas.width;
+        overlayRef.current.height = canvas.height;
+        overlayRef.current.style.width = canvas.style.width;
+        overlayRef.current.style.height = canvas.style.height;
+      }
+      renderOverlayNow();
+    };
+    run();
+    return () => { cancelled = true; };
+  }, [pdfDoc, pageNumber, scale, renderOverlayNow]);
+
+  const hitTest = useCallback((px: number, py: number): PdfAnnotation | null => {
+    // reverse order (top first)
+    for (let i = annotations.length - 1; i >= 0; i--) {
+      const a = annotations[i];
+      if (a.kind === 'ink') {
+        for (let j = 1; j < a.points.length; j++) {
+          const d = pointToSegment(px, py, a.points[j - 1].x, a.points[j - 1].y, a.points[j].x, a.points[j].y);
+          if (d < Math.max(6 / scale, a.width * 2)) return a;
+        }
+      } else if (a.kind === 'rect' || a.kind === 'ellipse') {
+        const [x, y, w, h] = a.bbox;
+        const inside = px >= Math.min(x, x + w) && px <= Math.max(x, x + w) && py >= Math.min(y, y + h) && py <= Math.max(y, y + h);
+        if (inside) return a;
+      } else if (a.kind === 'line' || a.kind === 'arrow') {
+        const d = pointToSegment(px, py, a.start.x, a.start.y, a.end.x, a.end.y);
+        if (d < Math.max(6 / scale, a.width * 2)) return a;
+      } else if (a.kind === 'text') {
+        const w = a.text.length * (a.fontSize * 0.6);
+        if (px >= a.position.x && px <= a.position.x + w && py >= a.position.y - a.fontSize && py <= a.position.y) return a;
+      }
+    }
+    return null;
+  }, [annotations, scale]);
+
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = overlayRef.current;
+    const vp = viewportRef.current;
+    if (!canvas || !vp) return;
+    const t = toolRef.current;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [px, py] = vp.convertToPdfPoint(sx, sy);
+
+    if (e.pointerType === 'touch') {
+      const pointers = touchPointersRef.current;
+      pointers.set(e.pointerId, { x: sx, y: sy });
+      if (pointers.size >= 2) {
+        if (drawingRef.current) {
+          drawingRef.current = false;
+          activeInkRef.current = [];
+          activeInkPdfRef.current = [];
+          activeStartRef.current = null;
+          activeEndRef.current = null;
+          scheduleDraw();
+        }
+        if (!pinchDistanceRef.current) {
+          const ordered = Array.from(pointers.values());
+          pinchDistanceRef.current = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
+          pinchScaleRef.current = scaleRef.current;
+        }
+        isPinchingRef.current = true;
+        try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+        return;
+      }
+    }
+
+    if (e.pointerType === 'touch' && Date.now() < penActiveUntilRef.current) return;    if (e.pointerType === 'pen') penActiveUntilRef.current = Date.now() + 500;
+
+    // pan (scroll handled by container; nothing)
+    if (t === 'pan') return;
+
+    // select
+    if (t === 'select') {
+      const hit = hitTest(px, py);
+      setSelectedId(hit ? hit.id : null);
+      dragSnapshotRef.current = annotations;
+      if (hit && (hit.kind === 'rect' || hit.kind === 'ellipse')) {
+        // resize handle check
+        const [x, y, w, h] = hit.bbox;
+        const corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+        let handle: string | null = null;
+        for (const [cx, cy] of corners) {
+          const [vx, vy] = vp.convertToViewportPoint(cx, cy);
+          if (Math.hypot(vx - sx, vy - sy) < 8) { handle = `${cx},${cy}`; break; }
+        }
+        dragModeRef.current = handle ? 'resize' : 'move';
+        dragHandleRef.current = handle;
+        dragStartPdfRef.current = { x: px, y: py };
+        dragOrigAnnRef.current = JSON.parse(JSON.stringify(hit));
+      } else if (hit) {
+        dragModeRef.current = 'move';
+        dragStartPdfRef.current = { x: px, y: py };
+        dragOrigAnnRef.current = JSON.parse(JSON.stringify(hit));
+      } else {
+        dragModeRef.current = 'none';
+      }
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // eraser
+    if (t === 'eraser') {
+      dragSnapshotRef.current = annotations;
+      const filtered = annotations.filter((a) => {
+        if (a.kind === 'ink') {
+          return !a.points.some((p) => Math.hypot(p.x - px, p.y - py) < Math.max(6, a.width * 2));
+        }
+        // shapes: delete if hit
+        if (a.kind === 'rect' || a.kind === 'ellipse') {
+          const [x, y, w, h] = a.bbox;
+          return !(px >= Math.min(x, x + w) && px <= Math.max(x, x + w) && py >= Math.min(y, y + h) && py <= Math.max(y, y + h));
+        }
+        if (a.kind === 'line' || a.kind === 'arrow') {
+          return pointToSegment(px, py, a.start.x, a.start.y, a.end.x, a.end.y) > Math.max(6, a.width * 2);
+        }
+        if (a.kind === 'text') {
+          const tw = a.text.length * (a.fontSize * 0.6);
+          return !(px >= a.position.x && px <= a.position.x + tw && py >= a.position.y - a.fontSize && py <= a.position.y);
+        }
+        return true;
+      });
+      setAnnotations(filtered);
+      drawingRef.current = true;
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // ink tools
+    if (t === 'pen' || t === 'highlighter') {
+      drawingRef.current = true;
+      activeInkRef.current = [{ x: sx, y: sy, pressure: e.pressure || 0.5 }];
+      activeInkPdfRef.current = [{ x: px, y: py, pressure: e.pressure || 0.5 }];
+      canvas.setPointerCapture(e.pointerId);
+      scheduleDraw();
+      return;
+    }
+
+    // shape tools
+    if (t === 'rect' || t === 'ellipse' || t === 'line' || t === 'arrow') {
+      drawingRef.current = true;
+      activeStartRef.current = { x: px, y: py };
+      activeEndRef.current = { x: px, y: py };
+      canvas.setPointerCapture(e.pointerId);
+      scheduleDraw();
+      return;
+    }
+
+    // text
+    if (t === 'text') {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const previousAnnotations = annotations;
+      const newAnn: TextAnn = {
+        id,
+        pageNumber,
+        kind: 'text',
+        position: { x: px, y: py },
+        text: '',
+        color: colorRef.current,
+        fontSize: Math.max(8, widthRef.current * 3),
+      };
+      const seededAnnotations = [...annotations, newAnn];
+      commitAnnotations(seededAnnotations, previousAnnotations);
+      textEditSnapshotRef.current = seededAnnotations;
+      setEditingTextId(id);
+      setSelectedId(id);
+      return;
+    }
+  }, [annotations, commitAnnotations, hitTest, pageNumber, scheduleDraw]);
+
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = overlayRef.current;
+    const vp = viewportRef.current;
+    if (!canvas || !vp) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    if (e.pointerType === 'touch' && touchPointersRef.current.has(e.pointerId)) {
+      const tracked = touchPointersRef.current;
+      tracked.set(e.pointerId, { x: sx, y: sy });
+      if (tracked.size >= 2) {
+        const ordered = Array.from(tracked.values());
+        const distance = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
+        if (!pinchDistanceRef.current || !pinchScaleRef.current) {
+          pinchDistanceRef.current = distance;
+          pinchScaleRef.current = scaleRef.current;
+        } else if (pinchDistanceRef.current > 0) {
+          const nextScale = pinchScaleRef.current * (distance / pinchDistanceRef.current);
+          setScale(Math.min(4, Math.max(0.4, nextScale)));
+        }
+        isPinchingRef.current = true;
+        scheduleDraw();
+        return;
+      }
+    }
+
+    if (!drawingRef.current) return;
+    const t = toolRef.current;
+    const [px, py] = vp.convertToPdfPoint(sx, sy);
+    if (t === 'eraser') {
+      // remove any ann near
+      const filtered = annotations.filter((a) => {
+        // reuse hit prox
+        if (a.kind === 'ink') {
+          return !a.points.some((p) => Math.hypot(p.x - px, p.y - py) < Math.max(6, a.width * 2));
+        }
+        if (a.kind === 'rect' || a.kind === 'ellipse') {
+          const [x, y, w, h] = a.bbox;
+          return !(px >= Math.min(x, x + w) && px <= Math.max(x, x + w) && py >= Math.min(y, y + h) && py <= Math.max(y, y + h));
+        }
+        if (a.kind === 'line' || a.kind === 'arrow') {
+          return pointToSegment(px, py, a.start.x, a.start.y, a.end.x, a.end.y) > Math.max(6, a.width * 2);
+        }
+        if (a.kind === 'text') {
+          const tw = a.text.length * (a.fontSize * 0.6);
+          return !(px >= a.position.x && px <= a.position.x + tw && py >= a.position.y - a.fontSize && py <= a.position.y);
+        }
+        return true;
+      });
+      setAnnotations(filtered);
+      return;
+    }
+
+    // select drag
+    if (t === 'select') {
+      if (dragModeRef.current === 'none' || !dragOrigAnnRef.current || !dragStartPdfRef.current) return;
+      const dx = px - dragStartPdfRef.current.x;
+      const dy = py - dragStartPdfRef.current.y;
+      const orig = dragOrigAnnRef.current as PdfAnnotation;
+      const next = annotations.map((a) => {
+        if (a.id !== orig.id) return a;
+        if (a.kind === 'ink') {
+          return { ...a, points: (orig as InkAnn).points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) };
+        }
+        if (a.kind === 'rect' || a.kind === 'ellipse') {
+          const o = orig as ShapeAnn;
+          if (dragModeRef.current === 'resize') {
+            // adjust bbox based on handle; approximate: scale width/height by delta? simpler resize corner only
+            const newW = Math.max(2, o.bbox[2] + dx);
+            const newH = Math.max(2, o.bbox[3] + dy);
+            return { ...a, bbox: [o.bbox[0], o.bbox[1], newW, newH] as [number, number, number, number] };
+          }
+          return { ...a, bbox: [o.bbox[0] + dx, o.bbox[1] + dy, o.bbox[2], o.bbox[3]] as [number, number, number, number] };
+        }
+        if (a.kind === 'line' || a.kind === 'arrow') {
+          const o = orig as LineAnn;
+          return { ...a, start: { x: o.start.x + dx, y: o.start.y + dy }, end: { x: o.end.x + dx, y: o.end.y + dy } };
+        }
+        if (a.kind === 'text') {
+          const o = orig as TextAnn;
+          return { ...a, position: { x: o.position.x + dx, y: o.position.y + dy } };
+        }
+        return a;
+      });
+      setAnnotations(next);
+      return;
+    }
+
+    // ink
+    if (t === 'pen' || t === 'highlighter') {
+      const evs = (e.nativeEvent as unknown as { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents?.() ?? [e.nativeEvent];
+      for (const ev of evs) {
+        const rx = (ev as PointerEvent).clientX - rect.left;
+        const ry = (ev as PointerEvent).clientY - rect.top;
+        const [ppx, ppy] = vp.convertToPdfPoint(rx, ry);
+        activeInkRef.current.push({ x: rx, y: ry, pressure: (ev as PointerEvent).pressure || 0.5 });
+        activeInkPdfRef.current.push({ x: ppx, y: ppy, pressure: (ev as PointerEvent).pressure || 0.5 });
+      }
+      scheduleDraw();
+      return;
+    }
+
+    // shape
+    if (t === 'rect' || t === 'ellipse' || t === 'line' || t === 'arrow') {
+      activeEndRef.current = { x: px, y: py };
+      scheduleDraw();
+      return;
+    }
+  }, [annotations, scheduleDraw]);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = overlayRef.current;
+    const wasTouch = touchPointersRef.current.delete(e.pointerId);
+    if (touchPointersRef.current.size < 2) {
+      pinchDistanceRef.current = null;
+      pinchScaleRef.current = null;
+    }
+    if (wasTouch && isPinchingRef.current) {
+      isPinchingRef.current = false;
+      try { canvas?.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      scheduleDraw();
+      return;
+    }
+    if (!canvas || !drawingRef.current) {
+      // select drag finalize
+      if (toolRef.current === 'select' && dragModeRef.current !== 'none') {
+        const orig = dragOrigAnnRef.current;
+        dragModeRef.current = 'none';
+        if (orig) commitAnnotations(annotations, dragSnapshotRef.current ?? annotations);
+        dragSnapshotRef.current = null;
+        return;
+      }
+      return;
+    }
+    drawingRef.current = false;
+    try { canvas.releasePointerCapture(e.pointerId); } catch (err) { void err; }
+    const t = toolRef.current;
+
+    if (t === 'eraser') {
+      commitAnnotations(annotations, dragSnapshotRef.current ?? annotations);
+      dragSnapshotRef.current = null;
+      return;
+    }
+
+    if (t === 'pen' || t === 'highlighter') {
+      if (activeInkPdfRef.current.length < 2) {
+        activeInkRef.current = [];
+        activeInkPdfRef.current = [];
+        renderOverlayNow();
+        return;
+      }
+      const ann: InkAnn = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        pageNumber,
+        kind: 'ink',
+        tool: t === 'highlighter' ? 'highlighter' : 'pen',
+        color: t === 'highlighter' ? highlightColorRef.current : colorRef.current,
+        width: (t === 'highlighter' ? widthRef.current * 4 : widthRef.current) / (scaleRef.current || 1),
+        opacity: t === 'highlighter' ? 0.35 : 1,
+        points: activeInkPdfRef.current.map((p) => ({ x: p.x, y: p.y, pressure: p.pressure })),
+      };
+      const pdfPoints = activeInkPdfRef.current.map((p) => ({ x: p.x, y: p.y, pressure: p.pressure }));
+      const screenPoints = activeInkRef.current.map((p) => ({ x: p.x, y: p.y, pressure: p.pressure }));
+      commitAnnotations([...annotations, ann]);
+      activeInkRef.current = [];
+      activeInkPdfRef.current = [];
+      scheduleDraw();
+      if (ocrEnabled && t === 'pen' && screenPoints.length > 3) {
+        void (async () => {
+          try {
+            const xs = screenPoints.map((p) => p.x);
+            const ys = screenPoints.map((p) => p.y);
+            const minX = Math.min(...xs);
+            const maxX = Math.max(...xs);
+            const minY = Math.min(...ys);
+            const maxY = Math.max(...ys);
+            const pad = 12;
+            const w = Math.max(8, Math.ceil(maxX - minX + pad * 2));
+            const h = Math.max(8, Math.ceil(maxY - minY + pad * 2));
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const cx = c.getContext('2d')!;
+            cx.fillStyle = '#ffffff';
+            cx.fillRect(0, 0, w, h);
+            cx.strokeStyle = '#000000';
+            cx.lineWidth = Math.max(2, widthRef.current);
+            cx.lineCap = 'round';
+            cx.lineJoin = 'round';
+            cx.beginPath();
+            screenPoints.forEach((p, i) => {
+              const x = p.x - minX + pad;
+              const y = p.y - minY + pad;
+              if (i === 0) cx.moveTo(x, y);
+              else cx.lineTo(x, y);
+            });
+            cx.stroke();
+            const result = await Tesseract.recognize(c, 'eng');
+            const text = (result.data.text || '').trim().replace(/\s+/g, ' ');
+            if (text && pdfPoints.length > 0) {
+              const textAnn: PdfAnnotation = {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                pageNumber,
+                kind: 'text',
+                position: { x: pdfPoints[0].x, y: pdfPoints[0].y },
+                text,
+                color: tokens.color.ink950,
+                fontSize: Math.max(8, widthRef.current * 3),
+              };
+              setAnnotations((prev) => {
+                const next = [...prev, textAnn];
+                annotationsByPageRef.current.set(pageNumber, next);
+                return next;
+              });
+            }
+          } catch (err) {
+            console.warn('OCR failed', err);
+          }
+        })();
+      }
+      return;
+    }
+
+    if (t === 'rect' || t === 'ellipse' || t === 'line' || t === 'arrow') {
+      const s = activeStartRef.current;
+      const en = activeEndRef.current;
+      if (s && en) {
+        let newAnn: PdfAnnotation;
+        if (t === 'rect' || t === 'ellipse') {
+          const x = Math.min(s.x, en.x);
+          const y = Math.min(s.y, en.y);
+          const w = Math.abs(en.x - s.x);
+          const h = Math.abs(en.y - s.y);
+          if (w > 1 && h > 1) {
+            newAnn = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              pageNumber,
+              kind: t,
+              bbox: [x, y, w, h],
+              strokeColor: colorRef.current,
+              fillColor: null,
+              width: widthRef.current / (scaleRef.current || 1),
+              opacity: 1,
+            } as ShapeAnn;
+            commitAnnotations([...annotations, newAnn]);
+          }
+        } else {
+          if (Math.hypot(en.x - s.x, en.y - s.y) > 2) {
+            newAnn = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              pageNumber,
+              kind: t,
+              start: { x: s.x, y: s.y },
+              end: { x: en.x, y: en.y },
+              color: colorRef.current,
+              width: widthRef.current / (scaleRef.current || 1),
+              opacity: 1,
+            } as LineAnn;
+            commitAnnotations([...annotations, newAnn]);
+          }
+        }
+      }
+      activeStartRef.current = null;
+      activeEndRef.current = null;
+      scheduleDraw();
+      return;
+    }
+
+    if (t === 'select' && dragModeRef.current !== 'none') {
+      const orig = dragOrigAnnRef.current;
+      if (orig) commitAnnotations(annotations, dragSnapshotRef.current ?? annotations);
+      dragSnapshotRef.current = null;
+      dragModeRef.current = 'none';
+      return;
+    }
+  }, [annotations, commitAnnotations, ocrEnabled, pageNumber, renderOverlayNow, scheduleDraw]);
+
+  // keyboard delete
+  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (!pdfDoc) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    setScale((s) => Math.min(4, Math.max(0.4, +(s * factor).toFixed(2))));
+  }, [pdfDoc]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') goNext();
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') goPrev();
+      else if (e.key === '+' || e.key === '=') zoomIn();
+      else if (e.key === '-') zoomOut();
+      else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedId) {
+          commitAnnotations(annotations.filter((a) => a.id !== selectedId), annotations);
+          setSelectedId(null);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); redo(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [annotations, commitAnnotations, goNext, goPrev, selectedId, undo, redo, zoomIn, zoomOut]);
+
+  // selection change tracking for move finalize
+  useEffect(() => {
+    // store snapshot when starting select drag is handled in pointerdown; ensure dragSnapshotRef set
+  }, [selectedId]);
+
+  const getAllAnnotations = useCallback((): PdfAnnotation[] => {
+    const map = annotationsByPageRef.current;
+    map.set(pageNumber, annotations);
+    const all: PdfAnnotation[] = [];
+    map.forEach((arr) => all.push(...arr));
+    return all;
+  }, [annotations, pageNumber]);
+
+  const handleSaveSidecar = useCallback(async () => {
+    setExporting(true);
+    try {
+      const arr = getAllAnnotations();
+      const json = JSON.stringify({ version: 1, document: fileName, annotations: arr }, null, 2);
+      const path = await pickSavePath(`${fileName}.annotations.json`);
+      if (path) await saveTextFile(path, json);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [fileName, getAllAnnotations]);
+
+  const handleLoadSidecar = useCallback(async () => {
+    setExporting(true);
+    try {
+      const payload = await pickJsonFile();
+      if (!payload) return;
+      const text = atob(payload.data_base64);
+      const data = JSON.parse(text);
+      const arr: PdfAnnotation[] = Array.isArray(data) ? data : (data.annotations || []);
+      const map = new Map<number, PdfAnnotation[]>();
+      for (const a of arr) {
+        const list = map.get(a.pageNumber) || [];
+        list.push(a);
+        map.set(a.pageNumber, list);
+      }
+      annotationsByPageRef.current = map;
+      setAnnotations(map.get(pageNumber) || []);
+      historyPastRef.current = [];
+      historyFutureRef.current = [];
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [pageNumber]);
+
+  const handleExportPng = useCallback(async () => {
+    if (!pdfDoc) return;
+    setExporting(true);
+    try {
+      const anns = annotationsByPageRef.current.get(pageNumber) || [];
+      const base64 = await exportLib.exportPagePngBase64(pdfDoc, pageNumber, 2, anns);
+      const path = await pickSavePath(`${fileName}-page${pageNumber}.png`);
+      if (path) await saveBinaryFile(path, base64);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [pdfDoc, pageNumber, fileName]);
+
+  const handleExportJpeg = useCallback(async () => {
+    if (!pdfDoc) return;
+    setExporting(true);
+    try {
+      const anns = annotationsByPageRef.current.get(pageNumber) || [];
+      const base64 = await exportLib.exportPageJpegBase64(pdfDoc, pageNumber, 2, anns);
+      const path = await pickSavePath(`${fileName}-page${pageNumber}.jpg`);
+      if (path) await saveBinaryFile(path, base64);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [pdfDoc, pageNumber, fileName]);
+
+  const handleExportVectorPdf = useCallback(async () => {
+    if (!pdfDoc) return;
+    setExporting(true);
+    try {
+      const base64 = await exportLib.exportEmbeddedPdfBase64(fileUrl, annotationsByPageRef.current);
+      const path = await pickSavePath(`${fileName}.annotated.vector.pdf`);
+      if (path) await saveBinaryFile(path, base64);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [fileUrl, pdfDoc, fileName]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (!pdfDoc) return;
+    setExporting(true);
+    try {
+      const base64 = await exportLib.exportFlattenedPdfBase64(pdfDoc, annotationsByPageRef.current, 2);
+      const path = await pickSavePath(`${fileName}.annotated.pdf`);
+      if (path) await saveBinaryFile(path, base64);
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [pdfDoc, fileName]);
+
+  const handleExportMarkdown = useCallback(async () => {
+    setExporting(true);
+    try {
+      const map = annotationsByPageRef.current;
+      map.set(pageNumber, annotations);
+      const pages = Array.from(map.keys()).sort((a, b) => a - b);
+      const lines: string[] = [`# DocInk Annotations`, ``, `Document: ${fileName}`, ``];
+      for (const pg of pages) {
+        const anns = map.get(pg) || [];
+        if (anns.length === 0) continue;
+        lines.push(`## Page ${pg}`, ``);
+        for (const a of anns) {
+          if (a.kind === 'text') lines.push(`- (text) "${a.text}" @ (${a.position.x.toFixed(1)},${a.position.y.toFixed(1)})`);
+          else if (a.kind === 'ink') lines.push(`- (ink, ${a.tool}) ${a.points.length} pts`);
+          else lines.push(`- (${a.kind})`);
+        }
+        lines.push('');
+      }
+      const path = await pickSavePath(`${fileName}.annotations.md`);
+      if (path) await saveTextFile(path, lines.join('\n'));
+    } catch (e) {
+      alert(String(e));
+    } finally {
+      setExporting(false);
+    }
+  }, [fileName, pageNumber, annotations]);
+
+  const handleSaveSnapshot = useCallback(() => {
+    const arr = getAllAnnotations();
+    const snap: VersionSnapshot = {
+      id: `${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      annotations: JSON.parse(JSON.stringify(arr)),
+    };
+    setVersions((v) => [...v, snap].slice(-20));
+  }, [getAllAnnotations]);
+
+  const handleRestoreSnapshot = useCallback((snap: VersionSnapshot) => {
+    const map = new Map<number, PdfAnnotation[]>();
+    for (const a of snap.annotations) {
+      const list = map.get(a.pageNumber) || [];
+      list.push(a);
+      map.set(a.pageNumber, list);
+    }
+    annotationsByPageRef.current = map;
+    setAnnotations(map.get(pageNumber) || []);
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+  }, [pageNumber]);
+
+  const handleDeleteVersions = useCallback(() => setVersions([]), []);
+
+  const selectedAnn = annotations.find((a) => a.id === selectedId) || null;
+
+
+  useEffect(() => {
+    if (!documentPath) return;
+    void (async () => {
+      try {
+        if (dbLib.isTauri()) {
+          const snaps = await dbLib.loadSnapshots(documentPath);
+          if (snaps && snaps.length > 0) {
+            const converted = snaps.map((s) => ({
+              id: s.id,
+              createdAt: s.createdAt,
+              annotations: s.annotations.map((a) => {
+                try { const p = JSON.parse(a.data) as PdfAnnotation; return { ...p, id: a.id, pageNumber: a.pageNumber, kind: a.kind as PdfAnnotation['kind'] }; }
+                catch { return null; }
+              }).filter(Boolean) as PdfAnnotation[],
+            }));
+            setVersions(converted);
+            return;
+          }
+        }
+        const raw = localStorage.getItem(`docink.versions.${documentPath}`);
+        if (raw) setVersions(JSON.parse(raw));
+      } catch { /* ignore */ }
+    })();
+  }, [documentPath]);
+
+  useEffect(() => {
+    if (!documentPath) return;
+    try { localStorage.setItem(`docink.versions.${documentPath}`, JSON.stringify(versions)); } catch { /* ignore */ }
+    if (dbLib.isTauri()) {
+      // Best-effort sync latest snapshots
+      for (const v of versions) {
+        void dbLib.saveSnapshot({
+          id: v.id,
+          documentId: documentPath,
+          createdAt: v.createdAt,
+          annotations: v.annotations.map((a) => ({ id: a.id, pageNumber: a.pageNumber, kind: a.kind, data: JSON.stringify(a) })),
+        });
+      }
+    }
+  }, [versions, documentPath]);
+
+  // Inline text editing helpers
+  const editingTextAnn = editingTextId ? annotations.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn : null;
+  const finishTextEditing = useCallback(() => {
+    if (!editingTextId) return;
+    const currentAnn = annotations.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn | undefined;
+    const isEmpty = !currentAnn || !currentAnn.text.trim();
+    const snapshot = textEditSnapshotRef.current;
+    if (isEmpty) {
+      const prior = annotations.filter((a) => a.id !== editingTextId);
+      setAnnotations(prior);
+      textEditSnapshotRef.current = null;
+      setEditingTextId(null);
+      return;
+    }
+    if (snapshot) commitAnnotations(annotations, snapshot);
+    textEditSnapshotRef.current = null;
+    setEditingTextId(null);
+  }, [annotations, commitAnnotations, editingTextId]);
+
+  const cancelTextEditing = useCallback(() => {
+    if (!editingTextId) return;
+    const snapshot = textEditSnapshotRef.current;
+    const annotationsBefore = snapshot?.filter((a) => a.id !== editingTextId) ?? annotations;
+    setAnnotations(annotationsBefore);
+    textEditSnapshotRef.current = null;
+    setEditingTextId(null);
+  }, [annotations, editingTextId]);
+
+  // properties helpers
+  const updateSelected = (patch: Partial<PdfAnnotation>) => {
+    if (!selectedId) return;
+    const next = annotations.map((a) => (a.id === selectedId ? ({ ...a, ...patch } as PdfAnnotation) : a));
+    commitAnnotations(next, annotations);
+  };
+
+  // eraser snapshot handling: set snapshot at pointer down already for eraser? We set dragSnapshotRef (annotations) in pointerdown for eraser.
+  // ensure pointerdown eraser sets snapshot
+  useEffect(() => { /* noop */ }, []);
+
+  return (
+    <Box sx={{ display: 'flex', height: '100%' }}>
+      <Box
+        sx={{
+          width: tokens.size.thumbRail,
+          flexShrink: 0,
+          borderRight: `1px solid ${tokens.color.divider}`,
+          backgroundColor: tokens.color.paper,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <Box sx={{ px: 1.5, py: 1.25, borderBottom: `1px solid ${tokens.color.divider}` }}>
+          <Typography variant="subtitle2" color="text.secondary">Pages</Typography>
+          <Tooltip title={fileName}>
+            <Typography variant="caption" color="text.disabled" noWrap sx={{ display: 'block' }}>
+              {fileName}
+            </Typography>
+          </Tooltip>
+        </Box>
+        <Box sx={{ flex: 1, overflowY: 'auto', p: 0.75, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+          {pdfDoc && <Thumbnails pdfDoc={pdfDoc} currentPage={pageNumber} onSelect={setPageNumber} />}
+        </Box>
+        <Box
+          sx={{
+            px: 1.25,
+            py: 1,
+            borderTop: `1px solid ${tokens.color.divider}`,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.75,
+          }}
+        >
+          <Box sx={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: tokens.color.green500 }} />
+          <Typography variant="caption" color="text.disabled">Autosaved locally</Typography>
+        </Box>
+      </Box>
+
+      <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <Box
+          sx={{
+            height: tokens.size.toolbar,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.5,
+            px: 1,
+            borderBottom: `1px solid ${tokens.color.divider}`,
+            backgroundColor: tokens.color.paper,
+            overflowX: 'auto',
+            scrollbarWidth: 'none',
+            '&::-webkit-scrollbar': { display: 'none' },
+          }}
+        >
+          <ToolButton label="Previous page" shortcut="PageUp" onClick={() => goPrev()} disabled={pageNumber <= 1}>
+            <KeyboardArrowLeftRounded fontSize="small" />
+          </ToolButton>
+
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              border: `1px solid ${tokens.color.divider}`,
+              borderRadius: tokens.radius.md,
+              height: 30,
+              px: 0.75,
+              backgroundColor: tokens.color.paper,
+              gap: 0.25,
+            }}
+          >
+            <InputBase
+              type="number"
+              aria-label="Page number"
+              value={pageNumber}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (v >= 1 && v <= numPages) setPageNumber(v);
+              }}
+              sx={{
+                width: 34,
+                '& input': { p: 0, textAlign: 'center', fontSize: 13, fontWeight: 600 },
+              }}
+              inputProps={{ min: 1, max: numPages || 1 }}
+            />
+            <Typography variant="caption" color="text.disabled" sx={{ mr: 0.5 }}>
+              / {numPages}
+            </Typography>
+          </Box>
+
+          <ToolButton label="Next page" shortcut="PageDown" onClick={() => goNext()} disabled={pageNumber >= numPages}>
+            <KeyboardArrowRightRounded fontSize="small" />
+          </ToolButton>
+
+          <ToolbarDivider />
+
+          <ToolButton label="Zoom out" onClick={() => zoomOut()}>
+            <RemoveRounded fontSize="small" />
+          </ToolButton>
+          <Button
+            variant="text"
+            onClick={() => setScale(1)}
+            sx={{ minWidth: 52, fontWeight: 600, color: 'text.secondary' }}
+          >
+            {Math.round(scale * 100)}%
+          </Button>
+          <ToolButton label="Zoom in" onClick={() => zoomIn()}>
+            <AddRounded fontSize="small" />
+          </ToolButton>
+
+          <ToolbarDivider />
+
+          {TOOL_DEFS.map((d) => (
+            <ToolButton
+              key={d.tool}
+              label={d.label}
+              shortcut={d.shortcut}
+              active={tool === d.tool}
+              onClick={() => setTool(d.tool)}
+            >
+              {d.icon}
+            </ToolButton>
+          ))}
+
+          <ToolButton
+            label="Shape tools"
+            shortcut="R/O/L/A"
+            active={SHAPE_DEFS.some((d) => d.tool === tool)}
+            onClick={openMenu('shapes')}
+          >
+            {SHAPE_DEFS.find((d) => d.tool === tool)?.icon ?? <InterestsRounded fontSize="small" />}
+          </ToolButton>
+
+          <ToolbarDivider />
+
+          <ToolButton label="Ink style" shortcut="I" onClick={openMenu('ink')}>
+            <PaletteRounded fontSize="small" />
+          </ToolButton>
+
+          <ToolButton
+            label="OCR handwriting"
+            active={ocrEnabled}
+            onClick={() => setOcrEnabled((v) => !v)}
+          >
+            <DocumentScannerRounded fontSize="small" />
+          </ToolButton>
+
+          <ToolbarDivider />
+
+          {!compact && (
+            <>
+              <ToolButton label="Undo" shortcut="Ctrl+Z" onClick={() => undo()} disabled={historyPastRef.current.length === 0}>
+                <UndoRounded fontSize="small" />
+              </ToolButton>
+              <ToolButton label="Redo" shortcut="Ctrl+Shift+Z" onClick={() => redo()} disabled={historyFutureRef.current.length === 0}>
+                <RedoRounded fontSize="small" />
+              </ToolButton>
+            </>
+          )}
+
+          {compact && (
+            <ToolButton label="More actions" onClick={openMenu('more')} active={menuAnchor?.key === 'more'}>
+              <MoreHorizRounded fontSize="small" />
+            </ToolButton>
+          )}
+
+          <ToolbarSpacer />
+
+          {!compact && (
+            <ToolButton
+              label="Snapshots"
+              onClick={openMenu('snapshots')}
+              active={versions.length > 0}
+            >
+              <CameraAltRounded fontSize="small" />
+            </ToolButton>
+          )}
+          {!compact && versions.length > 0 && (
+            <Chip
+              size="small"
+              label={versions.length}
+            />
+          )}
+
+          <Button
+            variant="contained"
+            startIcon={<FileDownloadRounded fontSize="small" />}
+            endIcon={<MoreVertRounded fontSize="small" aria-hidden />}
+            onClick={openMenu('export')}
+            sx={{ ml: 0.5, px: 1.25 }}
+          >
+            Export
+          </Button>
+
+          {exporting && (
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', ml: 0.5 }}>
+              <CircularProgress size={14} thickness={5} />
+              <Typography variant="caption" color="text.secondary">Working…</Typography>
+            </Stack>
+          )}
+        </Box>
+
+        {selectedAnn && (
+          <Box
+            sx={{
+              minHeight: 40,
+              px: 1.5,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+              flexWrap: 'wrap',
+              borderBottom: `1px solid ${tokens.color.divider}`,
+              backgroundColor: tokens.color.brand50,
+            }}
+          >
+            <Chip
+              size="small"
+              label={selectedAnn.kind}
+              sx={{ textTransform: 'capitalize', fontWeight: 600, backgroundColor: tokens.color.paper }}
+            />
+            <Typography variant="caption" color="text.secondary">Selected</Typography>
+            {selectedAnn.kind !== 'ink' && selectedAnn.kind !== 'text' && (
+              <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
+                <Typography variant="caption" color="text.secondary">Color</Typography>
+                <Box
+                  sx={{
+                    position: 'relative',
+                    width: 24,
+                    height: 24,
+                    borderRadius: '50%',
+                    cursor: 'pointer',
+                    overflow: 'hidden',
+                    boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)',
+                    backgroundColor:
+                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse'
+                        ? (selectedAnn as ShapeAnn).strokeColor
+                        : (selectedAnn as LineAnn).color,
+                  }}
+                >
+                  <input
+                    type="color"
+                    aria-label="Selection color"
+                    value={
+                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse'
+                        ? (selectedAnn as ShapeAnn).strokeColor
+                        : (selectedAnn as LineAnn).color
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse') updateSelected({ strokeColor: v });
+                      else updateSelected({ color: v });
+                    }}
+                    style={{ opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+                  />
+                </Box>
+              </Box>
+            )}
+            {selectedAnn.kind === 'text' && (
+              <>
+                <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
+                  <Typography variant="caption" color="text.secondary">Color</Typography>
+                  <Box sx={{ position: 'relative', width: 24, height: 24, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer', boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)', backgroundColor: (selectedAnn as TextAnn).color }}>
+                    <input
+                      type="color"
+                      aria-label="Text color"
+                      value={(selectedAnn as TextAnn).color}
+                      onChange={(e) => updateSelected({ color: e.target.value })}
+                      style={{ opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
+                    />
+                  </Box>
+                </Box>
+                <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, minWidth: 180 }}>
+                  <Typography variant="caption" color="text.secondary">Size</Typography>
+                  <Slider
+                    size="small"
+                    min={8}
+                    max={48}
+                    value={(selectedAnn as TextAnn).fontSize}
+                    onChange={(_, v) => updateSelected({ fontSize: Number(v) })}
+                    sx={{ flex: 1 }}
+                  />
+                  <Typography variant="caption" color="text.disabled" sx={{ minWidth: 28, textAlign: 'right' }}>
+                    {(selectedAnn as TextAnn).fontSize}px
+                  </Typography>
+                </Box>
+              </>
+            )}
+            <Box sx={{ flex: 1 }} />
+            <Button
+              size="small"
+              startIcon={<DeleteOutlineRounded fontSize="small" />}
+              onClick={() => {
+                dragSnapshotRef.current = annotations;
+                setAnnotations(annotations.filter((a) => a.id !== selectedId));
+                setSelectedId(null);
+              }}
+              sx={{
+                textTransform: 'none',
+                color: tokens.color.ink600,
+                '&:hover': { color: tokens.color.red500, backgroundColor: tokens.color.red100 },
+              }}
+            >
+              Delete
+            </Button>
+          </Box>
+        )}
+
+        <Box
+          sx={{
+            flex: 1,
+            overflow: 'auto',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'flex-start',
+            p: 3,
+            background: tokens.color.desk,
+            backgroundImage: `radial-gradient(${tokens.color.ink300} 1px, transparent 1px)`,
+            backgroundSize: '24px 24px',
+          }}
+          onWheel={handleWheel}
+        >
+          {loading && (
+            <Stack alignItems="center" spacing={1.5} sx={{ mt: 8 }}>
+              <CircularProgress size={26} thickness={4} />
+              <Typography variant="body2" color="text.secondary">Loading PDF…</Typography>
+            </Stack>
+          )}
+          {error && (
+            <Box sx={{ maxWidth: 420, width: '100%', mt: 8 }}>
+              <Typography color="error" variant="body2">{error}</Typography>
+            </Box>
+          )}
+          {!loading && !error && (
+              <Box
+                sx={{
+                  position: 'relative',
+                  opacity: loading ? 0.42 : 1,
+                  transform: loading ? 'scale(0.985)' : 'none',
+                  transition: 'opacity 200ms ease, transform 200ms ease',
+                  boxShadow: tokens.shadow.page,
+                  borderRadius: '4px',
+                  overflow: 'hidden',
+                  border: `1px solid ${tokens.color.divider}`,
+                  backgroundColor: tokens.color.paper,
+                }}
+              >
+              <canvas ref={canvasRef} style={{ display: 'block' }} />
+              <canvas
+                ref={overlayRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  touchAction: 'none',
+                  cursor: tool === 'pan' ? 'grab' : 'crosshair',
+                }}
+              />
+              {editingTextAnn && viewportRef.current && (() => {
+                const vp = viewportRef.current!;
+                const [sx, sy] = vp.convertToViewportPoint(
+                  editingTextAnn.position.x,
+                  editingTextAnn.position.y,
+                );
+                return (
+                  <textarea
+                    autoFocus
+                    spellCheck={false}
+                    value={editingTextAnn.text}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setAnnotations((prev) =>
+                        prev.map((ann) =>
+                          ann.id === editingTextId ? ({ ...ann, text: value } as PdfAnnotation) : ann,
+                        ),
+                      );
+                    }}
+                    onBlur={finishTextEditing}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                        cancelTextEditing();
+                      } else if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        finishTextEditing();
+                      }
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: sx,
+                      top: sy,
+                      width: 'min(360px, 100%)',
+                      minHeight: 24,
+                      border: `1px solid ${tokens.color.brand500}`,
+                      borderRadius: tokens.radius.sm,
+                      padding: 2,
+                      background: `${tokens.color.paper}e6`,
+                      color: editingTextAnn.color,
+                      fontSize: editingTextAnn.fontSize * scale,
+                      lineHeight: 1.25,
+                      fontFamily: tokens.font.family,
+                      boxShadow: tokens.shadow.raised,
+                      resize: 'none',
+                      overflow: 'hidden',
+                      zIndex: 5,
+                    }}
+                  />
+                );
+              })()}
+            </Box>
+          )}
+        </Box>
+      </Box>
+
+      <Popover
+        open={menuAnchor?.key === 'ink'}
+        anchorEl={menuAnchor?.key === 'ink' ? menuAnchor.el : null}
+        onClose={closeMenu}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+      >
+        <Box sx={{ width: 256, p: 2 }}>
+          <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 0.75 }}>Ink style</Typography>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mb: 0.75 }}>Pen color</Typography>
+          <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mb: 1.25 }}>
+            {tokens.toolColor.swatches.map((c: string) => (
+              <Swatch
+                key={c}
+                color={c}
+                selected={color === c}
+                label={c}
+                onClick={() => setColor(c)}
+              />
+            ))}
+            <Swatch
+              color={color}
+              selected={tokens.toolColor.swatches.indexOf(color as (typeof tokens.toolColor.swatches)[number]) === -1}
+              label="Custom"
+              onClick={() => {
+                const input = document.querySelector('#docink-color-custom') as HTMLInputElement | null;
+                input?.click();
+              }}
+            />
+          </Stack>
+          <input
+            id="docink-color-custom"
+            type="color"
+            value={color}
+            onChange={(e) => setColor(e.target.value)}
+            style={{ width: 0, height: 0, border: 0, padding: 0, opacity: 0 }}
+          />
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mb: 0.75 }}>Highlighter color</Typography>
+          <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
+            {tokens.toolColor.highlightSwatches.map((c: string) => (
+              <Swatch
+                key={c}
+                color={c}
+                selected={highlightColor === c}
+                label={c}
+                onClick={() => setHighlightColor(c)}
+              />
+            ))}
+          </Stack>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
+            <Typography variant="caption" color="text.secondary">Stroke width</Typography>
+            <Typography variant="caption" color="text.disabled">{width}px</Typography>
+          </Stack>
+          <Slider
+            min={1}
+            max={20}
+            step={1}
+            value={width}
+            onChange={(_, v) => setWidth(Number(v))}
+          />
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mt: 1.25 }}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+              <DocumentScannerRounded fontSize="small" sx={{ color: tokens.color.ink500 }} />
+              <Typography variant="body2">OCR handwriting</Typography>
+            </Stack>
+            <Switch size="small" checked={ocrEnabled} onChange={(e) => setOcrEnabled(e.target.checked)} />
+          </Stack>
+        </Box>
+      </Popover>
+
+      <Menu
+        anchorEl={menuAnchor?.key === 'shapes' ? menuAnchor.el : null}
+        open={menuAnchor?.key === 'shapes'}
+        onClose={closeMenu}
+      >
+        {SHAPE_DEFS.map((d) => (
+          <MenuItem
+            key={d.tool}
+            selected={tool === d.tool}
+            onClick={() => {
+              setTool(d.tool);
+              closeMenu();
+            }}
+          >
+            <ListItemIcon>{d.icon}</ListItemIcon>
+            <ListItemText primary={d.label} secondary={d.shortcut} />
+          </MenuItem>
+        ))}
+      </Menu>
+
+      <Menu
+        anchorEl={menuAnchor?.key === 'export' ? menuAnchor.el : null}
+        open={menuAnchor?.key === 'export'}
+        onClose={closeMenu}
+      >
+        <MenuItem
+          onClick={() => { closeMenu(); handleExportPdf(); }}
+          disabled={exporting || !pdfDoc}
+        >
+          <ListItemIcon><PictureAsPdfRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Annotated PDF (raster/flattened)" />
+        </MenuItem>
+        <MenuItem
+          onClick={() => { closeMenu(); handleExportVectorPdf(); }}
+          disabled={exporting || !pdfDoc}
+        >
+          <ListItemIcon><PictureAsPdfRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Annotated PDF (vector)" secondary="Overlays as PDF paths/text" />
+        </MenuItem>
+        <MenuItem
+          onClick={() => { closeMenu(); handleExportPng(); }}
+          disabled={exporting || !pdfDoc}
+        >
+          <ListItemIcon><ImageRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Current page (PNG)" />
+        </MenuItem>
+        <MenuItem
+          onClick={() => { closeMenu(); handleExportJpeg(); }}
+          disabled={exporting || !pdfDoc}
+        >
+          <ListItemIcon><ImageRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Current page (JPEG)" />
+        </MenuItem>
+        <MenuItem
+          onClick={() => { closeMenu(); handleExportMarkdown(); }}
+          disabled={exporting}
+        >
+          <ListItemIcon><ArticleRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Annotations (Markdown)" />
+        </MenuItem>
+        <Divider />
+        <MenuItem
+          onClick={() => { closeMenu(); handleSaveSidecar(); }}
+          disabled={exporting}
+        >
+          <ListItemIcon><SaveRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Save sidecar (.json)" />
+        </MenuItem>
+        <MenuItem
+          onClick={() => { closeMenu(); handleLoadSidecar(); }}
+          disabled={exporting}
+        >
+          <ListItemIcon><FolderOpenRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Load sidecar…" />
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => { closeMenu(); handleSaveSnapshot(); }}>
+          <ListItemIcon><CameraAltRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Save snapshot" secondary="Keep current state" />
+        </MenuItem>
+      </Menu>
+
+      <Menu
+        anchorEl={menuAnchor?.key === 'snapshots' ? menuAnchor.el : null}
+        open={menuAnchor?.key === 'snapshots'}
+        onClose={closeMenu}
+      >
+        <MenuItem onClick={() => { closeMenu(); handleSaveSnapshot(); }}>
+          <ListItemIcon><CameraAltRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Save snapshot" />
+        </MenuItem>
+        {versions.length > 0 && <Divider />}
+        {versions.map((v) => (
+          <MenuItem key={v.id} onClick={() => { closeMenu(); handleRestoreSnapshot(v); }}>
+            <ListItemIcon><RestoreRounded fontSize="small" /></ListItemIcon>
+            <ListItemText
+              primary={new Date(v.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+              secondary={`${v.annotations.length} annotations`}
+            />
+          </MenuItem>
+        ))}
+        {versions.length > 0 && (
+          <>
+            <Divider />
+            <MenuItem onClick={() => { closeMenu(); handleDeleteVersions(); }}>
+              <ListItemIcon><DeleteSweepRounded fontSize="small" sx={{ color: tokens.color.red500 }} /></ListItemIcon>
+              <ListItemText primary="Clear all snapshots" primaryTypographyProps={{ sx: { color: tokens.color.red500 } }} />
+            </MenuItem>
+          </>
+        )}
+      <Menu
+        anchorEl={menuAnchor?.key === 'more' ? menuAnchor.el : null}
+        open={menuAnchor?.key === 'more'}
+        onClose={closeMenu}
+      >
+        <MenuItem onClick={() => { closeMenu(); undo(); }} disabled={historyPastRef.current.length === 0}>
+          <ListItemIcon><UndoRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Undo" />
+        </MenuItem>
+        <MenuItem onClick={() => { closeMenu(); redo(); }} disabled={historyFutureRef.current.length === 0}>
+          <ListItemIcon><RedoRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Redo" />
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => { setTool('eraser'); closeMenu(); }}>
+          <ListItemIcon><AutoFixOffRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Eraser" />
+        </MenuItem>
+        <MenuItem onClick={() => { setTool('text'); closeMenu(); }}>
+          <ListItemIcon><TextFieldsRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Text" />
+        </MenuItem>
+        <MenuItem onClick={() => { setTool('pan'); closeMenu(); }}>
+          <ListItemIcon><PanToolRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Pan" />
+        </MenuItem>
+        <Divider />
+        {SHAPE_DEFS.map((d) => (
+          <MenuItem key={d.tool} selected={tool === d.tool} onClick={() => { setTool(d.tool); closeMenu(); }}>
+            <ListItemIcon>{d.icon}</ListItemIcon>
+            <ListItemText primary={d.label} />
+          </MenuItem>
+        ))}
+        <Divider />
+        <MenuItem onClick={() => { setOcrEnabled((v) => !v); closeMenu(); }}>
+          <ListItemIcon><DocumentScannerRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary={`OCR handwriting (${ocrEnabled ? 'on' : 'off'})`} />
+        </MenuItem>
+        <Divider />
+        <MenuItem onClick={() => { closeMenu(); handleSaveSnapshot(); }}>
+          <ListItemIcon><CameraAltRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Save snapshot" />
+        </MenuItem>
+        {versions.map((v) => (
+          <MenuItem key={v.id} onClick={() => { closeMenu(); handleRestoreSnapshot(v); }}>
+            <ListItemIcon><RestoreRounded fontSize="small" /></ListItemIcon>
+            <ListItemText primary={new Date(v.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} />
+          </MenuItem>
+        ))}
+        {versions.length > 0 && (
+          <MenuItem onClick={() => { closeMenu(); handleDeleteVersions(); }}>
+            <ListItemIcon><DeleteSweepRounded fontSize="small" sx={{ color: tokens.color.red500 }} /></ListItemIcon>
+            <ListItemText primary="Clear all snapshots" primaryTypographyProps={{ sx: { color: tokens.color.red500 } }} />
+          </MenuItem>
+        )}
+      </Menu>
+      </Menu>
+    </Box>
+  );
+}
+function Thumbnails({ pdfDoc, currentPage, onSelect }: { pdfDoc: PDFDocumentProxy; currentPage: number; onSelect: (n: number) => void }) {
+  const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+      {pages.map((n) => (
+        <Thumbnail key={n} pdfDoc={pdfDoc} pageNumber={n} active={n === currentPage} onClick={() => onSelect(n)} />
+      ))}
+    </Box>
+  );
+}
+
+function Thumbnail({ pdfDoc, pageNumber, active, onClick }: { pdfDoc: PDFDocumentProxy; pageNumber: number; active: boolean; onClick: () => void }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [rendered, setRendered] = useState(false);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setRendered(true);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!rendered || !canvasRef.current) return;
+    let cancelled = false;
+    pdfDoc.getPage(pageNumber).then((page) => {
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale: 0.2 });
+      const canvas = canvasRef.current!;
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      page.render({ canvasContext: canvas.getContext('2d')!, viewport }).promise.catch(() => {});
+    });
+    return () => { cancelled = true; };
+  }, [rendered, pdfDoc, pageNumber]);
+  return (
+    <Box
+      ref={containerRef}
+      onClick={onClick}
+      role="button"
+      tabIndex={0}
+      aria-label={`Page ${pageNumber} of ${pdfDoc.numPages}`}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onClick();
+        }
+      }}
+      sx={{
+        position: 'relative',
+        borderRadius: tokens.radius.md,
+        border: `1.5px solid ${active ? tokens.color.brand500 : tokens.color.divider}`,
+        backgroundColor: tokens.color.paper,
+        p: '3px',
+        cursor: 'pointer',
+        transition: 'border-color 120ms ease, box-shadow 120ms ease',
+        boxShadow: active ? `0 0 0 3px ${tokens.color.brand100}` : 'none',
+        '&:hover': {
+          borderColor: active ? tokens.color.brand500 : tokens.color.ink300,
+          boxShadow: active ? `0 0 0 3px ${tokens.color.brand100}` : tokens.shadow.raised,
+        },
+      }}
+    >
+      <canvas ref={canvasRef} style={{ width: '100%', display: 'block', borderRadius: 4, backgroundColor: tokens.color.ink100 }} />
+      <Box
+        sx={{
+          position: 'absolute',
+          bottom: 5,
+          right: 5,
+          px: 0.6,
+          height: 16,
+          minWidth: 16,
+          borderRadius: tokens.radius.pill,
+          display: 'grid',
+          placeItems: 'center',
+          backgroundColor: active ? tokens.color.brand500 : 'rgba(11,15,20,0.62)',
+          color: '#fff',
+          fontSize: 9.5,
+          fontWeight: 700,
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        {pageNumber}
+      </Box>
+    </Box>
+  );
+}
