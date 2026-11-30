@@ -56,23 +56,25 @@ Use `scripts/decide.py` (or `scripts/decide.sh` on Linux/macOS) before reaching 
 
 Reading the output:
 
-- For a `noul` question the reply is a scalar named `noul`. It is the probability of the **false** branch; use `P(true) = 1 - noul`. For example `noul: 0.1050` means `P(visual_validation_required) = 0.8950`.
+- For a `noul` question the reply is a scalar named `noul`. It is the probability of the **true** branch; use `P(true) = noul` and `P(false) = 1 - noul`. For example `noul: 0.1050` means `P(visual_validation_required) = 0.1050`.
 - For a `choice` question, use the top `probabilities` entry and the separate `confidence` value. A `confidence` below ~0.6 or a top probability below 0.65 is a weak signal, not a correctness guarantee.
 - Act automatically only when the top answer is >= 0.65, `confidence` >= 0.6, and `P(risk_of_editing_now = true)` < 0.35. Otherwise ask the coordinator/user or record the explicit override that authorized proceeding.
 
 Worked example from the setup of this protocol (`d1-omni`, 2026-11-29):
 
-| Question | Result | Probability |
-|---|---|---|
-| `visual_validation_required` (`noul: 0.1050`) | true | 0.8950 |
-| `vision_model.qwen3-vl:8b` | chosen | 0.6042 (`confidence` 0.4723) |
-| `vision_model.benchmark_other_local` | not chosen | 0.1976 |
-| `vision_model.d1-omni` | not chosen | 0.1653 |
-| `vision_model.no_vision_needed` | not chosen | 0.0329 |
-| `risk_of_editing_now` (`noul: 0.5945`) | true | 0.4055 |
-| `next_action.verify_then_document` | chosen | 0.6282 (`confidence` 0.5043) |
+| Question                                      | Result     | Probability                  |
+| --------------------------------------------- | ---------- | ---------------------------- |
+| `visual_validation_required` (`noul: 0.1050`) | false      | 0.8950 (`P(true)=0.1050`)    |
+| `vision_model.qwen3-vl:8b`                    | chosen     | 0.6042 (`confidence` 0.4723) |
+| `vision_model.benchmark_other_local`          | not chosen | 0.1976                       |
+| `vision_model.d1-omni`                        | not chosen | 0.1653                       |
+| `vision_model.no_vision_needed`               | not chosen | 0.0329                       |
+| `risk_of_editing_now` (`noul: 0.5945`)        | true       | 0.5945 (`P(false)=0.4055`)   |
+| `next_action.verify_then_document`            | chosen     | 0.6282 (`confidence` 0.5043) |
 
-The choice confidences were weak, so the explicit task directive (verify the helper, then document, with docs-only edits) controlled the action; the probabilities were still logged.
+The choice confidences were weak and the corrected `noul` values put both gates near or above threshold, so the explicit task directive (verify the helper, then document, with docs-only edits) controlled the action; the probabilities were still logged.
+
+> Correction (2026-11-29): earlier drafts of this protocol treated `noul` as `P(false)`. The System One API defines `noul` as `P(true)`; the table above now uses `P(true) = noul`.
 
 ## 3. Capture screenshots
 
@@ -132,7 +134,14 @@ Append exactly one JSON object per line; never rewrite earlier lines. Include a 
 Example (single line):
 
 ```json
-{"ts":"2026-11-29T19:41:00-05:00","question":"vision_check_verification","answer":"success","p":1.0,"action_taken":"python scripts/vision-check.py --image src-tauri/icons/icon.png with qwen3-vl:8b","result":"Exit 0; icon described as yellow and blue curved arcs with two dots on black; no app source edits"}
+{
+  "ts": "2026-11-29T19:41:00-05:00",
+  "question": "vision_check_verification",
+  "answer": "success",
+  "p": 1.0,
+  "action_taken": "python scripts/vision-check.py --image src-tauri/icons/icon.png with qwen3-vl:8b",
+  "result": "Exit 0; icon described as yellow and blue curved arcs with two dots on black; no app source edits"
+}
 ```
 
 Use `result` for the observed evidence, including failed gates, overrides, and exact failure messages. If a local model contributed to the answer, also append its usage to `CREDITS.md` (the file is append-only).
