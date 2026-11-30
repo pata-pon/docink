@@ -21,6 +21,15 @@ DocInk uses a deterministic, local-only orchestration loop. There is **no decisi
 
 Research workers must return `file:line`, exact snippet, why it matters, and confidence. Reviewers return findings only. The main agent merges findings and re-runs deterministic checks.
 
+## Branches
+
+| Branch | Purpose | Host |
+|---|---|---|
+| `master` | Windows development line; Windows app-source polish is approved | Windows |
+| `linux-parity` | Linux parity work from `b566e71`; build and smoke-test on Linux | Linux machine |
+
+See `docs/BRANCHING.md` for clone, build, and push commands. Do not patch Linux parity on `master` or merge the two branches until Linux validation passes.
+
 ## Safe autonomous lane
 
 Continue without asking when the work is limited to:
@@ -40,8 +49,9 @@ After any allowed edit:
 
 Stop editing and ask the user when any of these is true:
 
-- The change would touch `src/**` or `src-tauri/src/**` for Linux parity.
-- Windows behavior, bundles, Tauri permissions/CSP, filesystem scope, updater/signing, or telemetry could change.
+- The change would touch `src/**` or `src-tauri/src/**` for Linux parity, or would mix Linux parity work into `master`.
+- Windows app-source work falls outside the approved Windows polish scope, or the exact files and check results have not been reported.
+- Windows bundles, Tauri permissions/CSP, filesystem scope, updater/signing, or telemetry could change.
 - A test/build failure is not already explained and fixed by an approved config change.
 - A real Linux desktop smoke test is needed but the host is Windows.
 - A new dependency, model download, account, hosted service, default-model replacement, or uncertain license/credit is involved.

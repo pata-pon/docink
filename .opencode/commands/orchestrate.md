@@ -14,7 +14,14 @@ Stay on `opencode` / Big Pickle for the main agent and all coding workers. There
 4. **Visual review — local Ollama vision model via `scripts/vision-check.py`.** Default `qwen3.5:9b`; fallback `qwen3-vl:8b`. No cloud or account-based vision service.
 5. **User review — explicit approval.** Required for app-source Linux parity patches and the other escalation cases below.
 
-Read `docs/ORCHESTRATION_LOOP.md`, `docs/LINUX_SUPPORT.md`, `docs/LOCAL_MODELS.md`, and `docs/VISUAL_VALIDATION.md` before acting.
+Read `docs/ORCHESTRATION_LOOP.md`, `docs/BRANCHING.md`, `docs/LINUX_SUPPORT.md`, `docs/LOCAL_MODELS.md`, and `docs/VISUAL_VALIDATION.md` before acting.
+
+## Branch and platform scope
+
+- The active branch is `master`, the **Windows development line**. Windows app-source edits in `src/**` and `src-tauri/src/**` are approved for Windows polish (shortcut help, undo granularity, large-document performance, Windows smoke test).
+- Linux parity work lives on `linux-parity`. Do not patch Linux parity on `master`, do not merge `linux-parity`, and do not switch branches without an explicit user request.
+- Any change that could alter Windows behavior must still be reported with exact evidence and deterministic check results.
+- Private remote: `origin` = `https://github.com/pata-pon/docink`. Push only when asked.
 
 ## Autonomous lane
 
@@ -29,8 +36,9 @@ After any allowed edit, run the applicable deterministic checks and append one J
 
 ## Stop and ask the user when any of these is true
 
-- The change would touch `src/**` or `src-tauri/src/**` for Linux parity.
-- Windows behavior, bundles, Tauri permissions/CSP, filesystem scope, updater/signing, or telemetry could change.
+- The change would touch `src/**` or `src-tauri/src/**` for Linux parity, or would mix Linux parity work into `master`.
+- Windows app-source work falls outside the approved Windows polish scope, or the exact files and check results have not been reported.
+- Windows bundles, Tauri permissions/CSP, filesystem scope, updater/signing, or telemetry could change.
 - A test/build failure is not already explained and fixed by an approved config change.
 - A real Linux desktop smoke test is needed but the host is Windows.
 - A new dependency, model download, account, hosted service, default-model replacement, or uncertain license/credit is involved.

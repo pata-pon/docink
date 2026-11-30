@@ -50,6 +50,8 @@ Do not claim ownership of upstream work. If a license is uncertain, write `see u
 | PowerShell + System.Drawing screen capture | Tool | Captured the UI screenshot used in the local vision-model benchmark | Windows PowerShell 5.1 / .NET `System.Drawing` | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | "Local Vision LLM Benchmark 2026" (`yourprivacysw.com`) | Documentation | Cross-checked local VLM latency ranking before recommending `qwen3.5:9b` | https://yourprivacysw.com/knowledge/llm_quality_performance_benchmark | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
 | "Local Vision LLMs Worth Running in 2026" (`sumguy.com`) | Documentation | Cross-checked 16 GB-VRAM VLM suitability before recommending `qwen3.5:9b` | https://sumguy.com/multimodal-llms-pixtral-llava-qwen-vl | See upstream | 2026-11-29 | `opencode` (Big Pickle) |
+| GitHub (private repository) | Hosting/tool | Private Git remote `pata-pon/docink` for the Windows/Linux development split; not used for decisions or visual review | https://github.com/pata-pon/docink | GitHub Terms of Service | 2026-11-29 | `opencode` (Big Pickle) |
+| GitHub CLI 2.102.0 | Tool | Created the private repository and configured the `origin` remote | `cli.github.com` | MIT | 2026-11-29 | `opencode` (Big Pickle) |
 
 ## Notes
 
