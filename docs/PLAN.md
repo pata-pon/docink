@@ -75,5 +75,6 @@
 - [x] Spread mode, fit-to-width/height, quick-color strip rendered correctly in GUI screenshots; color swatches no longer flex-compress (flexShrink 0).
 - [x] All annotation kinds survive JSON save→reload round-trip (unit test simulating the SQLite `data` column shape).
 - [x] Vector export with every kind embedded re-opens as a valid PDF (unit test via pdf-lib).
-- [ ] Exported annotated PDF opened in Adobe/Edge/Chrome (manual check).
+- [ ] Exported annotated PDF opened in Adobe/Edge/Chrome (manual check; pdf-lib re-open verified by unit test, Edge headless screenshot inconclusive — PDF plugin blanks headless).
+- [x] Linux CI: `.github/workflows/linux.yml` green on public `master` (a94ce88) — lint/typecheck/test/frontend/Tauri bundle all pass; AppImage (83.9 MB) + .deb (5.6 MB) artifacts verified by download.
 - [x] Windows desktop smoke: rebuilt `docink.exe` launches, window responds (6 s), MSI + NSIS bundles rebuilt; local visual check confirms the empty state renders (document-toolbar capture with a document open still pending manual check).
