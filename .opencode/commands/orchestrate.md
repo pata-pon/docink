@@ -14,7 +14,7 @@ Stay on `opencode` / Big Pickle for the main agent and all coding workers. There
 4. **Visual review — local Ollama vision model via `scripts/vision-check.py`.** Default `qwen3.5:9b`; fallback `qwen3-vl:8b`. No cloud or account-based vision service.
 5. **User review — explicit approval.** Required for app-source Linux parity patches and the other escalation cases below.
 
-Read `docs/ORCHESTRATION_LOOP.md`, `docs/BRANCHING.md`, `docs/LINUX_SUPPORT.md`, `docs/LOCAL_MODELS.md`, and `docs/VISUAL_VALIDATION.md` before acting.
+Read `docs/BRANCHING.md` and `docs/LINUX_SUPPORT.md` before acting.
 
 ## Branch and platform scope
 

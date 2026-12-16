@@ -56,7 +56,7 @@
 - Phase 3 complete: rich annotations, selection/resize, properties.
 - Phase 4 complete enough: SQLite persistence, OCR handwriting, sidecar, exports, snapshots.
 - Phase 5 complete: production Windows MSI/NSIS bundles built and verified.
-- Phase 6 (visual system baseline) started: `docs/VISUAL_GUIDE.md`, `src/theme.ts`, branded app shell, MUI toolbar, styled thumb rail and canvas stage.
+- Phase 6 (visual system baseline) started: `src/theme.ts`, branded app shell, MUI toolbar, styled thumb rail and canvas stage.
 - Phase 6 polish pass 1: reduced-motion CSS, coarse-pointer 44 px touch targets, page fade/scale transition, responsive "More actions" overflow menu.
 - Phase 6 polish pass 2: dark color scheme via CSS custom properties, persistent toggle button and html data-color-scheme, system preference fallback, App dark tone mappings, docs/tests updated.
 - Phase 8 (tools and input): inline editable text boxes, wheel zoom, two-touch pinch zoom, stylus/cursor ink compatibility.

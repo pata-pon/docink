@@ -31,6 +31,7 @@ import {
   BorderColorRounded,
   CameraAltRounded,
   CircleOutlined,
+  CloseRounded,
   CropSquareRounded,
   DrawRounded,
   DeleteOutlineRounded,
@@ -47,6 +48,8 @@ import {
   MoreVertRounded,
   KeyboardArrowLeftRounded,
   KeyboardArrowRightRounded,
+  KeyboardArrowUpRounded,
+  KeyboardArrowDownRounded,
   NearMeRounded,
   PaletteRounded,
   MenuBookRounded,
@@ -59,6 +62,7 @@ import {
   SwapHorizRounded,
   SwapVertRounded,
   SaveRounded,
+  SearchRounded,
   StickyNote2Rounded,
   TextFieldsRounded,
   UndoRounded,
@@ -66,6 +70,7 @@ import {
 import { ToolButton, ToolbarDivider, ToolbarSpacer, Swatch } from '../../components/ui/toolbar';
 import { tokens } from '../../theme';
 import { drawAnnotation, pageColor, pointToSegment, stickyBoxHeight, STICKY_WIDTH_PT } from '../../lib/annotationRender';
+import { findMatchesInItems, type SearchTextItem, type TextMatch } from '../../lib/search';
 import * as exportLib from '../../lib/export';
 import { pickSavePath, saveTextFile, saveBinaryFile, pickJsonFile } from '../../lib/tauriCommands';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
@@ -152,6 +157,8 @@ const SHORTCUT_GROUPS: { title: string; items: { label: string; keys: string }[]
       { label: 'Fit height', keys: 'Shift+F' },
       { label: 'Single / two-page view', keys: 'B' },
       { label: 'Zoom (wheel)', keys: 'Ctrl + wheel' },
+      { label: 'Search document', keys: 'Ctrl+F' },
+      { label: 'Next / previous match', keys: 'Enter / Shift+Enter' },
       { label: 'Wheel zoom', keys: 'Mouse wheel' },
     ],
   },
@@ -327,6 +334,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   }, [visiblePagesFor]);
   const selectedIdRef = useRef<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<TextMatch[]>([]);
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const lastScannedQueryRef = useRef('');
+  const pageTextCacheRef = useRef<Map<number, SearchTextItem[]>>(new Map());
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const textEditSnapshotRef = useRef<PdfAnnotation[] | null>(null);
   const textEditTimerRef = useRef<number | null>(null);
@@ -542,6 +556,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    pageTextCacheRef.current.clear();
+    setSearchMatches([]);
+    lastScannedQueryRef.current = '';
     void (async () => {
       let pdfjsLib: typeof import('pdfjs-dist');
       try {
@@ -677,6 +694,47 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     setScale(Math.min(4, Math.max(0.4, +((scroller.clientHeight - 24) / (vp.height / vp.scale)).toFixed(2))));
   }, []);
 
+  const runSearch = useCallback(async (q: string) => {
+    const query = q.trim();
+    if (!query || !pdfDoc) { setSearchMatches([]); lastScannedQueryRef.current = ''; return; }
+    setSearching(true);
+    try {
+      const all: TextMatch[] = [];
+      for (let pg = 1; pg <= pdfDoc.numPages; pg++) {
+        let items = pageTextCacheRef.current.get(pg);
+        if (!items) {
+          const page = await pdfDoc.getPage(pg);
+          const tc = await page.getTextContent();
+          items = tc.items.flatMap((it) => {
+            const t = it as { str?: unknown; transform?: number[]; width?: number; height?: number };
+            return typeof t.str === 'string'
+              ? [{ str: t.str, transform: t.transform ?? [], width: t.width ?? 0, height: t.height ?? 0 }]
+              : [];
+          });
+          pageTextCacheRef.current.set(pg, items);
+        }
+        all.push(...findMatchesInItems(items, pg, query));
+      }
+      setSearchMatches(all);
+      lastScannedQueryRef.current = query;
+      if (all.length > 0) {
+        const firstIdx = all.findIndex((m) => m.pageNumber >= currentAnchorRef.current);
+        const idx = firstIdx >= 0 ? firstIdx : 0;
+        setMatchIndex(idx);
+        setPageNumber(all[idx].pageNumber);
+      }
+    } finally {
+      setSearching(false);
+    }
+  }, [pdfDoc]);
+
+  const goToMatch = useCallback((idx: number) => {
+    if (searchMatches.length === 0) return;
+    const wrapped = ((idx % searchMatches.length) + searchMatches.length) % searchMatches.length;
+    setMatchIndex(wrapped);
+    setPageNumber(searchMatches[wrapped].pageNumber);
+  }, [searchMatches]);
+
   const renderOverlayNow = useCallback(() => {
     const anchor = currentAnchorRef.current;
     const drawPass = (canvas: HTMLCanvasElement | null, vp: PageViewport | null, passPage: number) => {
@@ -690,6 +748,14 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         if (ann.id === editingTextId) continue;
         drawAnnotation(ctx, ann, vp, vp.scale, selectedId === ann.id);
       }
+      // search match highlights on this page
+      searchMatches.forEach((m, mi) => {
+        if (m.pageNumber !== passPage) return;
+        const [x1, y1] = vp.convertToViewportPoint(m.x, m.y);
+        const [x2, y2] = vp.convertToViewportPoint(m.x + m.width, m.y - m.height);
+        ctx.fillStyle = mi === matchIndex ? 'rgba(255,138,0,0.55)' : 'rgba(255,213,79,0.45)';
+        ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      });
       const isActivePage = activePageRef.current === passPage;
       // active ink
       if (isActivePage && activeInkRef.current.length > 1 && (toolRef.current === 'pen' || toolRef.current === 'highlighter')) {
@@ -766,7 +832,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (spreadRef.current) {
       drawPass(overlay2Ref.current, viewport2Ref.current, anchor + 1);
     }
-  }, [annotations, selectedId, editingTextId]);
+  }, [annotations, selectedId, editingTextId, searchMatches, matchIndex]);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -1540,8 +1606,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   }, [pdfDoc, goNext, goPrev]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target)) return;
       const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
 
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
         e.preventDefault();
@@ -2077,6 +2148,16 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
             <MenuBookRounded fontSize="small" />
           </ToolButton>
 
+          <ToolButton
+            label="Search document"
+            shortcut="Ctrl+F"
+            active={searchOpen}
+            disabled={!pdfDoc}
+            onClick={() => setSearchOpen((v) => !v)}
+          >
+            <SearchRounded fontSize="small" />
+          </ToolButton>
+
           <ToolbarDivider />
 
           <ToolButton label="Zoom out" onClick={() => zoomOut()}>
@@ -2204,6 +2285,53 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
             </Stack>
           )}
         </Box>
+
+        {searchOpen && (
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.5,
+              minHeight: 44,
+              px: 1.5,
+              borderBottom: `1px solid ${tokens.color.divider}`,
+              backgroundColor: tokens.color.paper,
+            }}
+          >
+            <SearchRounded fontSize="small" sx={{ color: 'text.secondary', flexShrink: 0 }} />
+            <InputBase
+              autoFocus
+              aria-label="Search document"
+              placeholder="Search in document"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (searchQuery.trim() !== lastScannedQueryRef.current) void runSearch(searchQuery);
+                  else goToMatch(matchIndex + (e.shiftKey ? -1 : 1));
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                  setSearchMatches([]);
+                }
+              }}
+              sx={{ flex: 1, fontSize: 14, '& input': { py: 0.5 } }}
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ minWidth: 64, textAlign: 'right', flexShrink: 0 }}>
+              {searching ? 'Searching…' : searchMatches.length > 0 ? `${matchIndex + 1} / ${searchMatches.length}` : lastScannedQueryRef.current ? 'No results' : ''}
+            </Typography>
+            <ToolButton label="Previous match" shortcut="Shift+Enter" disabled={searchMatches.length === 0} onClick={() => goToMatch(matchIndex - 1)}>
+              <KeyboardArrowUpRounded fontSize="small" />
+            </ToolButton>
+            <ToolButton label="Next match" shortcut="Enter" disabled={searchMatches.length === 0} onClick={() => goToMatch(matchIndex + 1)}>
+              <KeyboardArrowDownRounded fontSize="small" />
+            </ToolButton>
+            <ToolButton label="Close search" onClick={() => { setSearchOpen(false); setSearchMatches([]); }}>
+              <CloseRounded fontSize="small" />
+            </ToolButton>
+          </Box>
+        )}
 
         {selectedAnn && (
           <Box

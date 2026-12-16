@@ -58,4 +58,4 @@ Escalate when:
 - A test/build failure is not already explained and fixed by an approved config change.
 - A new dependency, model download, account, hosted service, or uncertain license/credit is involved.
 
-See `docs/ORCHESTRATION_LOOP.md` for the full loop.
+See `docs/BRANCHING.md` for the branch model.
