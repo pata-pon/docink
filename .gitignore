@@ -27,6 +27,9 @@ yarn-error.log*
 .env
 .env.local
 
+# Private local files (never commit)
+DO NOT PUBLISH/
+
 # Build artifacts
 *.exe
 *.msi

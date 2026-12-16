@@ -66,8 +66,13 @@
 - Next visual tasks: finalize any audit follow-ups.
 - Missing v1 tools now implemented (lead resumption): polygon (click-to-place, Enter/double-click/first-point finish), sticky notes (inline editor, wrapped rendering), signature capture dialog — all with hit-test/move/erase, selection rendering, properties panel, markdown export, and vector-PDF embedded export. Remaining gap vs. `docs/VISION.md`: threaded text notes/comments anchored to annotations (sticky notes cover the basic note case).
 
+- Manual-trial rollout (Model 3 Owners manual, 263 pp / 8.1 MiB): fixed toolbar divider stretching to full width (tools off-screen), cross-page ink bleed (page-transition race; write-back now files by each annotation's own pageNumber, load/persist dedupe by id), document-switch carry-over (PdfViewer keyed by path), OCR wrong-page completion, dark-mode contrast (tooltips/chips/menu icons/page-number/wordmark), literal page colors (no CSS-var canvas colors). Added: quick preset color strip with selection halo + `1–8` keys, fit-width/fit-height (`F`/`Shift+F`), single/two-page spread (`B`), Ctrl+wheel zoom with plain-wheel pan + overscroll page turn, drag-pan tool, signature drag-to-size placement box with move/resize.
+
 ### Acceptance checks
 - [x] 200-page PDF load: pdfjs `getDocument` 17–64 ms, pdf-lib `load` 73–98 ms (18.9 MiB / 200-page generated fixture, Node timing; GUI open-and-annotate under 3s still to confirm by hand).
+- [x] Real manual trial: 263-page Tesla manual opens in ~70 ms (pdfjs), pages/thumbnails render, session restores page/zoom/ink across restart.
+- [x] Text/sticky editor focus fix verified in GUI: editor appears and stays focused after canvas click (pointerdown preventDefault + refocus effect; previously blur-on-mount deleted the empty annotation instantly). Typed-text landing observed via focused editor + properties panel; full typing confirmation left to interactive use.
+- [x] Spread mode, fit-to-width/height, quick-color strip rendered correctly in GUI screenshots; color swatches no longer flex-compress (flexShrink 0).
 - [x] All annotation kinds survive JSON save→reload round-trip (unit test simulating the SQLite `data` column shape).
 - [x] Vector export with every kind embedded re-opens as a valid PDF (unit test via pdf-lib).
 - [ ] Exported annotated PDF opened in Adobe/Edge/Chrome (manual check).

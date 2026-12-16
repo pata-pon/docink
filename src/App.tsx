@@ -90,7 +90,7 @@ function Brand() {
           />
         </svg>
       </Box>
-      <Typography sx={{ fontSize: 15, fontWeight: 700, letterSpacing: '-0.02em', color: 'text.primary' }}>
+      <Typography sx={{ fontSize: 15, fontWeight: 700, letterSpacing: '-0.02em', color: tokens.color.ink900 }}>
         DocInk
       </Typography>
     </Stack>
@@ -141,7 +141,7 @@ function EmptyState({ onOpen, onRecent, dragging, error }: { onOpen: () => void;
           sx={{
             border: `1.5px dashed ${dragging ? tokens.color.brand500 : tokens.color.ink300}`,
             borderStyle: dragging ? 'solid' : 'dashed',
-            backgroundColor: dragging ? tokens.color.brand50 : 'rgba(255,255,255,0.72)',
+            backgroundColor: dragging ? tokens.color.brand50 : tokens.color.paper,
             borderRadius: tokens.radius.xl,
             p: 3,
             transition: 'background-color 140ms ease, border-color 140ms ease',
@@ -418,7 +418,7 @@ export default function App() {
             {!payload || !fileUrl ? (
               <EmptyState onOpen={handleOpen} onRecent={setRecentAnchor} dragging={dragging} error={openError} />
             ) : payload.extension === 'pdf' ? (
-              <PdfViewer fileUrl={fileUrl} fileName={payload.name} documentPath={payload.path} />
+              <PdfViewer key={payload.path} fileUrl={fileUrl} fileName={payload.name} documentPath={payload.path} />
             ) : (
               <DocxViewer payload={payload} />
             )}

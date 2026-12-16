@@ -35,6 +35,7 @@ const lightColorEntries = [
   ['red100', '#FBEAEA'],
   ['orange500', '#B26A00'],
 
+  ['textSecondary', '#6B7A8C'],
   ['paper', '#FFFFFF'],
   ['desk', '#E9EDF2'],
   ['divider', '#E2E8EF'],
@@ -74,6 +75,7 @@ const darkColorValues: Record<string, string> = {
   red100: '#372124',
   orange500: '#D48A2A',
 
+  textSecondary: '#9FB0C4',
   paper: '#17202A',
   desk: '#0E141A',
   divider: '#243140',
@@ -157,7 +159,9 @@ export const theme = createTheme({
     divider: lightColorValues.divider,
     text: {
       primary: lightColorValues.ink900,
-      secondary: lightColorValues.ink500,
+      // CSS-var token so secondary text flips to a lighter value in dark scheme
+      // (static #6B7A8C fell below contrast thresholds on dark surfaces).
+      secondary: 'var(--docink-text-secondary,#6B7A8C)',
       disabled: lightColorValues.ink400,
     },
   },
@@ -311,6 +315,7 @@ export const theme = createTheme({
       styleOverrides: {
         tooltip: {
           backgroundColor: tokens.color.ink900,
+          color: tokens.color.ink50,
           fontSize: 11,
           fontWeight: 500,
           padding: '5px 8px',
@@ -357,8 +362,13 @@ export const theme = createTheme({
     MuiDivider: { styleOverrides: { root: { borderColor: tokens.color.divider } } },
     MuiChip: {
       styleOverrides: {
-        root: { height: 24, borderRadius: tokens.radius.pill, fontSize: 11, fontWeight: 600 },
+        root: { height: 24, borderRadius: tokens.radius.pill, fontSize: 11, fontWeight: 600, color: tokens.color.ink900, backgroundColor: tokens.color.ink100 },
         label: { paddingLeft: 8, paddingRight: 8 },
+      },
+    },
+    MuiListItemIcon: {
+      styleOverrides: {
+        root: { color: tokens.color.ink600, minWidth: 32 },
       },
     },
     MuiSlider: {
@@ -371,7 +381,7 @@ export const theme = createTheme({
     },
     MuiInputBase: {
       styleOverrides: {
-        root: { fontSize: 13 },
+        root: { fontSize: 13, color: tokens.color.ink900 },
         input: { paddingTop: 6, paddingBottom: 6 },
       },
     },

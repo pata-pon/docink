@@ -20,7 +20,7 @@ export function ToolButton({ label, children, onClick, disabled, active, size = 
   const title = shortcut ? `${label}  ·  ${shortcut}` : label;
   return (
     <Tooltip title={title}>
-      <span>
+      <span style={{ display: 'flex', flexShrink: 0 }}>
         <IconButton
           aria-label={label}
           aria-pressed={active || undefined}
@@ -34,7 +34,12 @@ export function ToolButton({ label, children, onClick, disabled, active, size = 
                   color: tokens.color.brand500,
                   '&:hover': { backgroundColor: tokens.color.brand100, color: tokens.color.brand500 },
                 }
-              : undefined
+              : {
+                  // Explicit token color so icons stay readable in dark scheme
+                  // (MUI's default action color assumes the light palette).
+                  color: tokens.color.ink700,
+                  '&:hover': { backgroundColor: tokens.color.ink100, color: tokens.color.ink900 },
+                }
           }
         >
           {children}
@@ -45,7 +50,7 @@ export function ToolButton({ label, children, onClick, disabled, active, size = 
 }
 
 export function ToolbarDivider() {
-  return <Box aria-hidden sx={{ width: 1, height: 20, backgroundColor: tokens.color.divider, mx: 1, flexShrink: 0 }} />;
+  return <Box aria-hidden sx={{ width: '1px', height: 20, backgroundColor: tokens.color.divider, mx: 1, flexShrink: 0 }} />;
 }
 
 export function ToolbarSpacer() {
@@ -71,12 +76,16 @@ export function Swatch({ color, selected, label, onClick }: SwatchProps) {
         sx={{
           width: 24,
           height: 24,
+          flexShrink: 0,
           padding: 0,
           borderRadius: '50%',
-          border: `2px solid ${selected ? tokens.color.brand500 : 'transparent'}`,
+          border: '2px solid transparent',
           backgroundColor: color,
           cursor: 'pointer',
-          boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)',
+          // Selection halo: contrasting ring so the active preset reads at a glance.
+          boxShadow: selected
+            ? `0 0 0 2px ${tokens.color.paper}, 0 0 0 4px ${tokens.color.brand500}`
+            : 'inset 0 0 0 1px rgba(11,15,20,0.12)',
           outlineOffset: 2,
           transition: 'transform 100ms ease',
           '&:hover': { transform: 'scale(1.08)' },
