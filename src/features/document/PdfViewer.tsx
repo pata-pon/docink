@@ -33,6 +33,7 @@ import {
   CameraAltRounded,
   CircleOutlined,
   CropSquareRounded,
+  DrawRounded,
   DeleteOutlineRounded,
   DeleteSweepRounded,
   DocumentScannerRounded,
@@ -50,17 +51,19 @@ import {
   NearMeRounded,
   PaletteRounded,
   PanToolRounded,
+  PentagonRounded,
   PictureAsPdfRounded,
   RedoRounded,
   RemoveRounded,
   RestoreRounded,
   SaveRounded,
+  StickyNote2Rounded,
   TextFieldsRounded,
   UndoRounded,
 } from '@mui/icons-material';
 import { ToolButton, ToolbarDivider, ToolbarSpacer, Swatch } from '../../components/ui/toolbar';
 import { tokens } from '../../theme';
-import { drawAnnotation, pointToSegment } from '../../lib/annotationRender';
+import { drawAnnotation, pointToSegment, stickyBoxHeight, STICKY_WIDTH_PT } from '../../lib/annotationRender';
 import * as exportLib from '../../lib/export';
 import { pickSavePath, saveTextFile, saveBinaryFile, pickJsonFile } from '../../lib/tauriCommands';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -72,7 +75,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
-type Tool = 'select' | 'pan' | 'pen' | 'highlighter' | 'eraser' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text';
+type Tool = 'select' | 'pan' | 'pen' | 'highlighter' | 'eraser' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'text' | 'sticky' | 'signature';
 
 type MenuKey = 'shapes' | 'ink' | 'export' | 'snapshots' | 'more';
 
@@ -89,6 +92,8 @@ const TOOL_DEFS: ToolDef[] = [
   { tool: 'highlighter', label: 'Highlighter', shortcut: 'H', icon: <BorderColorRounded fontSize="small" /> },
   { tool: 'eraser', label: 'Eraser', shortcut: 'E', icon: <AutoFixOffRounded fontSize="small" /> },
   { tool: 'text', label: 'Text', shortcut: 'T', icon: <TextFieldsRounded fontSize="small" /> },
+  { tool: 'sticky', label: 'Sticky note', shortcut: 'N', icon: <StickyNote2Rounded fontSize="small" /> },
+  { tool: 'signature', label: 'Signature', shortcut: 'S', icon: <DrawRounded fontSize="small" /> },
   { tool: 'pan', label: 'Pan', shortcut: 'Space', icon: <PanToolRounded fontSize="small" /> },
 ];
 
@@ -97,6 +102,7 @@ const SHAPE_DEFS: ToolDef[] = [
   { tool: 'ellipse', label: 'Ellipse', shortcut: 'O', icon: <CircleOutlined fontSize="small" /> },
   { tool: 'line', label: 'Line', shortcut: 'L', icon: <HorizontalRuleRounded fontSize="small" /> },
   { tool: 'arrow', label: 'Arrow', shortcut: 'A', icon: <ArrowRightAltRounded fontSize="small" /> },
+  { tool: 'polygon', label: 'Polygon', shortcut: 'G', icon: <PentagonRounded fontSize="small" /> },
 ];
 
 const TOOL_BY_KEY: Record<string, Tool> = {
@@ -109,6 +115,9 @@ const TOOL_BY_KEY: Record<string, Tool> = {
   o: 'ellipse',
   l: 'line',
   a: 'arrow',
+  g: 'polygon',
+  n: 'sticky',
+  s: 'signature',
 };
 
 const SHORTCUT_GROUPS: { title: string; items: { label: string; keys: string }[] }[] = [
@@ -120,9 +129,12 @@ const SHORTCUT_GROUPS: { title: string; items: { label: string; keys: string }[]
       { label: 'Highlighter', keys: 'H' },
       { label: 'Eraser', keys: 'E' },
       { label: 'Text', keys: 'T' },
+      { label: 'Sticky note', keys: 'N' },
+      { label: 'Signature', keys: 'S' },
       { label: 'Pan (hold)', keys: 'Space' },
       { label: 'Rectangle / Ellipse', keys: 'R / O' },
       { label: 'Line / Arrow', keys: 'L / A' },
+      { label: 'Polygon', keys: 'G' },
       { label: 'Ink style', keys: 'I' },
     ],
   },
@@ -144,7 +156,8 @@ const SHORTCUT_GROUPS: { title: string; items: { label: string; keys: string }[]
       { label: 'Delete selected annotation', keys: 'Delete / Backspace' },
       { label: 'Finish text box', keys: 'Enter' },
       { label: 'New line in text box', keys: 'Shift+Enter' },
-      { label: 'Cancel text edit', keys: 'Esc' },
+      { label: 'Finish polygon', keys: 'Enter / double-click' },
+      { label: 'Cancel text edit / polygon', keys: 'Esc' },
     ],
   },
   {
@@ -208,7 +221,35 @@ interface TextAnn extends BaseAnn {
   fontSize: number; // page units
 }
 
-type PdfAnnotation = InkAnn | ShapeAnn | LineAnn | TextAnn;
+interface PolygonAnn extends BaseAnn {
+  kind: 'polygon';
+  points: { x: number; y: number }[]; // page units, closed implicitly
+  strokeColor: string;
+  fillColor: string | null;
+  width: number; // page units
+  opacity: number;
+}
+
+interface StickyAnn extends BaseAnn {
+  kind: 'sticky';
+  position: { x: number; y: number }; // page units, top-left corner of the note box
+  text: string;
+  color: string; // note background
+  fontSize: number; // page units
+}
+
+interface SignatureAnn extends BaseAnn {
+  kind: 'signature';
+  tool: 'pen';
+  color: string;
+  width: number; // page units
+  opacity: number;
+  points: { x: number; y: number; pressure: number }[]; // page units
+}
+
+type PdfAnnotation = InkAnn | ShapeAnn | LineAnn | TextAnn | PolygonAnn | StickyAnn | SignatureAnn;
+
+type EditableTextAnn = TextAnn | StickyAnn;
 
 interface PdfViewerProps {
   fileUrl: string;
@@ -312,6 +353,117 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     historyFutureRef.current = [];
     setAnnotations(next);
   }, [annotations]);
+
+  // polygon in-progress state (click-to-place vertices, page units)
+  const polygonPointsRef = useRef<{ x: number; y: number }[]>([]);
+  const polygonCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const [polygonActive, setPolygonActive] = useState(false);
+  const cancelPolygon = useCallback(() => {
+    polygonPointsRef.current = [];
+    polygonCursorRef.current = null;
+    setPolygonActive(false);
+  }, []);
+  const finishPolygon = useCallback(() => {
+    const pts = polygonPointsRef.current;
+    if (pts.length < 3) { cancelPolygon(); return; }
+    const ann: PolygonAnn = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      pageNumber,
+      kind: 'polygon',
+      points: pts.map((p) => ({ ...p })),
+      strokeColor: colorRef.current,
+      fillColor: null,
+      width: widthRef.current / (scaleRef.current || 1),
+      opacity: 1,
+    };
+    const current = annotationsRef.current;
+    cancelPolygon();
+    commitAnnotations([...current, ann], current);
+    setSelectedId(ann.id);
+  }, [cancelPolygon, commitAnnotations, pageNumber]);
+
+  // Cancel an unfinished polygon when leaving the polygon tool or changing page.
+  useEffect(() => { if (tool !== 'polygon') cancelPolygon(); }, [tool, cancelPolygon]);
+  useEffect(() => { cancelPolygon(); }, [pageNumber, cancelPolygon]);
+
+  // signature capture dialog state
+  const [sigAnchor, setSigAnchor] = useState<{ x: number; y: number } | null>(null);
+  const sigCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sigPointsRef = useRef<{ x: number; y: number }[]>([]);
+  const sigDrawingRef = useRef(false);
+  const [sigHasInk, setSigHasInk] = useState(false);
+
+  const redrawSignatureCanvas = useCallback(() => {
+    const canvas = sigCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = colorRef.current;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const pts = sigPointsRef.current;
+    if (pts.length > 1) {
+      ctx.beginPath();
+      pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(16, canvas.height - 28);
+    ctx.lineTo(canvas.width - 16, canvas.height - 28);
+    ctx.stroke();
+  }, []);
+
+  const insertSignature = useCallback(() => {
+    if (!sigAnchor) return;
+    const pts = sigPointsRef.current;
+    if (pts.length < 2) return;
+    const xs = pts.map((p) => p.x); const ys = pts.map((p) => p.y);
+    const minX = Math.min(...xs); const maxX = Math.max(...xs);
+    const minY = Math.min(...ys); const maxY = Math.max(...ys);
+    const boxW = 190; const boxH = 64; // page units (pt)
+    const scaleFit = Math.min(boxW / Math.max(1, maxX - minX), boxH / Math.max(1, maxY - minY));
+    const pagePoints = pts.map((p) => ({
+      x: sigAnchor.x + (p.x - minX) * scaleFit,
+      // dialog y grows downward; PDF/page y grows upward
+      y: sigAnchor.y - (p.y - minY) * scaleFit,
+      pressure: 0.6,
+    }));
+    const ann: SignatureAnn = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      pageNumber,
+      kind: 'signature',
+      tool: 'pen',
+      color: colorRef.current,
+      width: widthRef.current / (scaleRef.current || 1),
+      opacity: 1,
+      points: pagePoints,
+    };
+    const current = annotationsRef.current;
+    commitAnnotations([...current, ann], current);
+    setSelectedId(ann.id);
+    setSigAnchor(null);
+    sigPointsRef.current = [];
+    setSigHasInk(false);
+  }, [sigAnchor, commitAnnotations, pageNumber]);
+
+  const cancelSignature = useCallback(() => {
+    setSigAnchor(null);
+    sigPointsRef.current = [];
+    sigDrawingRef.current = false;
+    setSigHasInk(false);
+  }, []);
+
+  useEffect(() => {
+    if (!sigAnchor) return;
+    const id = requestAnimationFrame(() => redrawSignatureCanvas());
+    return () => cancelAnimationFrame(id);
+  }, [sigAnchor, redrawSignatureCanvas]);
 
   const undo = useCallback(() => {
     const past = historyPastRef.current;
@@ -479,6 +631,32 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       }
       ctx.globalAlpha = 1;
     }
+    // polygon in-progress preview
+    const polyPts = polygonPointsRef.current;
+    if (polyPts.length > 0) {
+      ctx.strokeStyle = colorRef.current;
+      ctx.lineWidth = widthRef.current;
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      polyPts.forEach((p, i) => {
+        const [vx, vy] = vp.convertToViewportPoint(p.x, p.y);
+        if (i === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+      });
+      const cursor = polygonCursorRef.current;
+      if (cursor) {
+        const [cx, cy] = vp.convertToViewportPoint(cursor.x, cursor.y);
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+      ctx.fillStyle = colorRef.current;
+      for (const p of polyPts) {
+        const [vx, vy] = vp.convertToViewportPoint(p.x, p.y);
+        ctx.beginPath();
+        ctx.arc(vx, vy, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
   }, [annotations, selectedId]);
 
   const scheduleDraw = useCallback(() => {
@@ -539,6 +717,27 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       } else if (a.kind === 'text') {
         const w = a.text.length * (a.fontSize * 0.6);
         if (px >= a.position.x && px <= a.position.x + w && py >= a.position.y - a.fontSize && py <= a.position.y) return a;
+      } else if (a.kind === 'polygon') {
+        const pts = a.points;
+        for (let j = 0; j < pts.length; j++) {
+          const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+          if (pointToSegment(px, py, p1.x, p1.y, p2.x, p2.y) < Math.max(6 / scale, a.width * 2)) return a;
+        }
+        // inside test (ray casting)
+        let inside = false;
+        for (let j = 0; j < pts.length; j++) {
+          const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+          if ((p1.y > py) !== (p2.y > py) && px < ((p2.x - p1.x) * (py - p1.y)) / (p2.y - p1.y) + p1.x) inside = !inside;
+        }
+        if (inside) return a;
+      } else if (a.kind === 'sticky') {
+        const h = stickyBoxHeight(a.text, a.fontSize);
+        if (px >= a.position.x && px <= a.position.x + STICKY_WIDTH_PT && py <= a.position.y && py >= a.position.y - h) return a;
+      } else if (a.kind === 'signature') {
+        for (let j = 1; j < a.points.length; j++) {
+          const d = pointToSegment(px, py, a.points[j - 1].x, a.points[j - 1].y, a.points[j].x, a.points[j].y);
+          if (d < Math.max(6 / scale, a.width * 2)) return a;
+        }
       }
     }
     return null;
@@ -630,6 +829,28 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
           const tw = a.text.length * (a.fontSize * 0.6);
           return !(px >= a.position.x && px <= a.position.x + tw && py >= a.position.y - a.fontSize && py <= a.position.y);
         }
+        if (a.kind === 'polygon') {
+          const pts = a.points;
+          let nearEdge = false;
+          for (let j = 0; j < pts.length; j++) {
+            const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+            if (pointToSegment(px, py, p1.x, p1.y, p2.x, p2.y) < Math.max(6, a.width * 2)) { nearEdge = true; break; }
+          }
+          if (nearEdge) return false;
+          let inside = false;
+          for (let j = 0; j < pts.length; j++) {
+            const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+            if ((p1.y > py) !== (p2.y > py) && px < ((p2.x - p1.x) * (py - p1.y)) / (p2.y - p1.y) + p1.x) inside = !inside;
+          }
+          return !inside;
+        }
+        if (a.kind === 'sticky') {
+          const h = stickyBoxHeight(a.text, a.fontSize);
+          return !(px >= a.position.x && px <= a.position.x + STICKY_WIDTH_PT && py <= a.position.y && py >= a.position.y - h);
+        }
+        if (a.kind === 'signature') {
+          return !a.points.some((p) => Math.hypot(p.x - px, p.y - py) < Math.max(6, a.width * 2));
+        }
         return true;
       });
       setAnnotations(filtered);
@@ -658,6 +879,52 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       return;
     }
 
+    // polygon: click to place vertices; click first point, double-click, or Enter finishes
+    if (t === 'polygon') {
+      const pts = polygonPointsRef.current;
+      if (pts.length >= 3) {
+        const [fx, fy] = vp.convertToViewportPoint(pts[0].x, pts[0].y);
+        if (Math.hypot(fx - sx, fy - sy) < 12) { finishPolygon(); return; }
+      }
+      const last = pts[pts.length - 1];
+      if (last && Math.hypot(last.x - px, last.y - py) * (scaleRef.current || 1) < 4) return; // ignore double-click duplicate
+      polygonPointsRef.current = [...pts, { x: px, y: py }];
+      polygonCursorRef.current = { x: px, y: py };
+      setPolygonActive(true);
+      scheduleDraw();
+      return;
+    }
+
+    // sticky note: click places note and opens the inline editor
+    if (t === 'sticky') {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const previousAnnotations = annotations;
+      const newAnn: StickyAnn = {
+        id,
+        pageNumber,
+        kind: 'sticky',
+        position: { x: px, y: py },
+        text: '',
+        color: '#fff59d',
+        fontSize: Math.max(10, widthRef.current * 3),
+      };
+      const seededAnnotations = [...annotations, newAnn];
+      commitAnnotations(seededAnnotations, previousAnnotations);
+      textEditSnapshotRef.current = seededAnnotations;
+      setEditingTextId(id);
+      setSelectedId(id);
+      return;
+    }
+
+    // signature: click marks the anchor point, capture happens in the dialog
+    if (t === 'signature') {
+      sigPointsRef.current = [];
+      sigDrawingRef.current = false;
+      setSigHasInk(false);
+      setSigAnchor({ x: px, y: py });
+      return;
+    }
+
     // text
     if (t === 'text') {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -678,7 +945,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       setSelectedId(id);
       return;
     }
-  }, [annotations, commitAnnotations, hitTest, pageNumber, scheduleDraw]);
+  }, [annotations, commitAnnotations, finishPolygon, hitTest, pageNumber, scheduleDraw]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = overlayRef.current;
@@ -707,6 +974,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       }
     }
 
+    if (toolRef.current === 'polygon' && polygonPointsRef.current.length > 0) {
+      const [cpx, cpy] = vp.convertToPdfPoint(sx, sy);
+      polygonCursorRef.current = { x: cpx, y: cpy };
+      scheduleDraw();
+      return;
+    }
+
     if (!drawingRef.current) return;
     const t = toolRef.current;
     const [px, py] = vp.convertToPdfPoint(sx, sy);
@@ -727,6 +1001,28 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         if (a.kind === 'text') {
           const tw = a.text.length * (a.fontSize * 0.6);
           return !(px >= a.position.x && px <= a.position.x + tw && py >= a.position.y - a.fontSize && py <= a.position.y);
+        }
+        if (a.kind === 'polygon') {
+          const pts = a.points;
+          let nearEdge = false;
+          for (let j = 0; j < pts.length; j++) {
+            const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+            if (pointToSegment(px, py, p1.x, p1.y, p2.x, p2.y) < Math.max(6, a.width * 2)) { nearEdge = true; break; }
+          }
+          if (nearEdge) return false;
+          let inside = false;
+          for (let j = 0; j < pts.length; j++) {
+            const p1 = pts[j]; const p2 = pts[(j + 1) % pts.length];
+            if ((p1.y > py) !== (p2.y > py) && px < ((p2.x - p1.x) * (py - p1.y)) / (p2.y - p1.y) + p1.x) inside = !inside;
+          }
+          return !inside;
+        }
+        if (a.kind === 'sticky') {
+          const h = stickyBoxHeight(a.text, a.fontSize);
+          return !(px >= a.position.x && px <= a.position.x + STICKY_WIDTH_PT && py <= a.position.y && py >= a.position.y - h);
+        }
+        if (a.kind === 'signature') {
+          return !a.points.some((p) => Math.hypot(p.x - px, p.y - py) < Math.max(6, a.width * 2));
         }
         return true;
       });
@@ -762,6 +1058,18 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         if (a.kind === 'text') {
           const o = orig as TextAnn;
           return { ...a, position: { x: o.position.x + dx, y: o.position.y + dy } };
+        }
+        if (a.kind === 'polygon') {
+          const o = orig as PolygonAnn;
+          return { ...a, points: o.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+        }
+        if (a.kind === 'sticky') {
+          const o = orig as StickyAnn;
+          return { ...a, position: { x: o.position.x + dx, y: o.position.y + dy } };
+        }
+        if (a.kind === 'signature') {
+          const o = orig as SignatureAnn;
+          return { ...a, points: o.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) };
         }
         return a;
       });
@@ -992,6 +1300,12 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+      if (polygonPointsRef.current.length > 0 && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        if (e.key === 'Enter') finishPolygon();
+        else { cancelPolygon(); scheduleDraw(); }
+        return;
+      }
       if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); goNext(); }
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); goPrev(); }
       else if (e.key === 'Home') { e.preventDefault(); setPageNumber(1); }
@@ -1030,7 +1344,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [annotations, commitAnnotations, goNext, goPrev, numPages, selectedId, undo, redo, zoomIn, zoomOut]);
+  }, [annotations, cancelPolygon, commitAnnotations, finishPolygon, goNext, goPrev, numPages, scheduleDraw, selectedId, undo, redo, zoomIn, zoomOut]);
 
   // selection change tracking for move finalize
   useEffect(() => {
@@ -1155,7 +1469,10 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         lines.push(`## Page ${pg}`, ``);
         for (const a of anns) {
           if (a.kind === 'text') lines.push(`- (text) "${a.text}" @ (${a.position.x.toFixed(1)},${a.position.y.toFixed(1)})`);
+          else if (a.kind === 'sticky') lines.push(`- (sticky) "${a.text.replace(/\n/g, ' ')}" @ (${a.position.x.toFixed(1)},${a.position.y.toFixed(1)})`);
           else if (a.kind === 'ink') lines.push(`- (ink, ${a.tool}) ${a.points.length} pts`);
+          else if (a.kind === 'signature') lines.push(`- (signature) ${a.points.length} pts`);
+          else if (a.kind === 'polygon') lines.push(`- (polygon) ${a.points.length} vertices`);
           else lines.push(`- (${a.kind})`);
         }
         lines.push('');
@@ -1239,7 +1556,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   }, [versions, documentPath]);
 
   // Inline text editing helpers
-  const editingTextAnn = editingTextId ? annotations.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn : null;
+  const editingTextAnn = editingTextId ? annotations.find((a) => a.id === editingTextId && (a.kind === 'text' || a.kind === 'sticky')) as EditableTextAnn : null;
 
   const clearTextEditTimer = useCallback(() => {
     if (textEditTimerRef.current !== null) {
@@ -1254,9 +1571,9 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     const snapshot = textEditSnapshotRef.current;
     if (!snapshot) return;
     const current = annotationsRef.current;
-    const beforeAnn = snapshot.find((a) => a.id === editingTextId) as TextAnn | undefined;
-    const afterAnn = current.find((a) => a.id === editingTextId) as TextAnn | undefined;
-    if (beforeAnn?.kind === 'text' && afterAnn?.kind === 'text' && beforeAnn.text === afterAnn.text) return;
+    const beforeAnn = snapshot.find((a) => a.id === editingTextId) as EditableTextAnn | undefined;
+    const afterAnn = current.find((a) => a.id === editingTextId) as EditableTextAnn | undefined;
+    if (beforeAnn && afterAnn && beforeAnn.kind === afterAnn.kind && beforeAnn.text === afterAnn.text) return;
     commitAnnotations(current, snapshot);
     textEditSnapshotRef.current = current;
   }, [commitAnnotations, editingTextId]);
@@ -1275,7 +1592,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (!editingTextId) return;
     clearTextEditTimer();
     const current = annotationsRef.current;
-    const currentAnn = current.find((a) => a.id === editingTextId && a.kind === 'text') as TextAnn | undefined;
+    const currentAnn = current.find((a) => a.id === editingTextId && (a.kind === 'text' || a.kind === 'sticky')) as EditableTextAnn | undefined;
     const isEmpty = !currentAnn || !currentAnn.text.trim();
     const snapshot = textEditSnapshotRef.current;
     if (isEmpty) {
@@ -1535,7 +1852,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
               sx={{ textTransform: 'capitalize', fontWeight: 600, backgroundColor: tokens.color.paper }}
             />
             <Typography variant="caption" color="text.secondary">Selected</Typography>
-            {selectedAnn.kind !== 'ink' && selectedAnn.kind !== 'text' && (
+            {selectedAnn.kind !== 'ink' && selectedAnn.kind !== 'text' && selectedAnn.kind !== 'sticky' && selectedAnn.kind !== 'signature' && (
               <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
                 <Typography variant="caption" color="text.secondary">Color</Typography>
                 <Box
@@ -1548,7 +1865,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                     overflow: 'hidden',
                     boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)',
                     backgroundColor:
-                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse'
+                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse' || selectedAnn.kind === 'polygon'
                         ? (selectedAnn as ShapeAnn).strokeColor
                         : (selectedAnn as LineAnn).color,
                   }}
@@ -1557,13 +1874,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                     type="color"
                     aria-label="Selection color"
                     value={
-                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse'
+                      selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse' || selectedAnn.kind === 'polygon'
                         ? (selectedAnn as ShapeAnn).strokeColor
                         : (selectedAnn as LineAnn).color
                     }
                     onChange={(e) => {
                       const v = e.target.value;
-                      if (selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse') updateSelected({ strokeColor: v });
+                      if (selectedAnn.kind === 'rect' || selectedAnn.kind === 'ellipse' || selectedAnn.kind === 'polygon') updateSelected({ strokeColor: v });
                       else updateSelected({ color: v });
                     }}
                     style={{ opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
@@ -1571,15 +1888,15 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                 </Box>
               </Box>
             )}
-            {selectedAnn.kind === 'text' && (
+            {(selectedAnn.kind === 'text' || selectedAnn.kind === 'sticky') && (
               <>
                 <Box component="label" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
                   <Typography variant="caption" color="text.secondary">Color</Typography>
-                  <Box sx={{ position: 'relative', width: 24, height: 24, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer', boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)', backgroundColor: (selectedAnn as TextAnn).color }}>
+                  <Box sx={{ position: 'relative', width: 24, height: 24, borderRadius: '50%', overflow: 'hidden', cursor: 'pointer', boxShadow: 'inset 0 0 0 1px rgba(11,15,20,0.12)', backgroundColor: (selectedAnn as EditableTextAnn).color }}>
                     <input
                       type="color"
                       aria-label="Text color"
-                      value={(selectedAnn as TextAnn).color}
+                      value={(selectedAnn as EditableTextAnn).color}
                       onChange={(e) => updateSelected({ color: e.target.value })}
                       style={{ opacity: 0, width: '100%', height: '100%', cursor: 'pointer' }}
                     />
@@ -1591,12 +1908,12 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                     size="small"
                     min={8}
                     max={48}
-                    value={(selectedAnn as TextAnn).fontSize}
+                    value={(selectedAnn as EditableTextAnn).fontSize}
                     onChange={(_, v) => updateSelected({ fontSize: Number(v) })}
                     sx={{ flex: 1 }}
                   />
                   <Typography variant="caption" color="text.disabled" sx={{ minWidth: 28, textAlign: 'right' }}>
-                    {(selectedAnn as TextAnn).fontSize}px
+                    {(selectedAnn as EditableTextAnn).fontSize}px
                   </Typography>
                 </Box>
               </>
@@ -1667,6 +1984,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
+                onDoubleClick={() => { if (toolRef.current === 'polygon') finishPolygon(); }}
                 style={{
                   position: 'absolute',
                   top: 0,
@@ -1710,13 +2028,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                       position: 'absolute',
                       left: sx,
                       top: sy,
-                      width: 'min(360px, 100%)',
+                      width: editingTextAnn.kind === 'sticky' ? 'min(300px, 100%)' : 'min(360px, 100%)',
                       minHeight: 24,
                       border: `1px solid ${tokens.color.brand500}`,
                       borderRadius: tokens.radius.sm,
                       padding: 2,
-                      background: `${tokens.color.paper}e6`,
-                      color: editingTextAnn.color,
+                      background: editingTextAnn.kind === 'sticky' ? editingTextAnn.color : `${tokens.color.paper}e6`,
+                      color: editingTextAnn.kind === 'sticky' ? '#1a1a1a' : editingTextAnn.color,
                       fontSize: editingTextAnn.fontSize * renderScale,
                       lineHeight: 1.25,
                       fontFamily: tokens.font.family,
@@ -1728,6 +2046,31 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
                   />
                 );
               })()}
+              {polygonActive && (
+                <Box
+                  sx={{
+                    position: 'absolute',
+                    left: 8,
+                    bottom: 8,
+                    zIndex: 6,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 0.75,
+                    px: 1.25,
+                    py: 0.75,
+                    borderRadius: tokens.radius.md,
+                    border: `1px solid ${tokens.color.divider}`,
+                    backgroundColor: tokens.color.paper,
+                    boxShadow: tokens.shadow.raised,
+                  }}
+                >
+                  <Typography variant="caption" color="text.secondary">
+                    Polygon: click to add points — click the first point, double-click, or press Enter to finish · Esc cancels
+                  </Typography>
+                  <Button size="small" variant="contained" onClick={() => finishPolygon()} sx={{ textTransform: 'none' }}>Done</Button>
+                  <Button size="small" onClick={() => { cancelPolygon(); scheduleDraw(); }} sx={{ textTransform: 'none' }}>Cancel</Button>
+                </Box>
+              )}
             </Box>
           )}
         </Box>
@@ -1939,6 +2282,14 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
           <ListItemIcon><TextFieldsRounded fontSize="small" /></ListItemIcon>
           <ListItemText primary="Text" />
         </MenuItem>
+        <MenuItem onClick={() => { setTool('sticky'); closeMenu(); }}>
+          <ListItemIcon><StickyNote2Rounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Sticky note" />
+        </MenuItem>
+        <MenuItem onClick={() => { setTool('signature'); closeMenu(); }}>
+          <ListItemIcon><DrawRounded fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Signature" />
+        </MenuItem>
         <MenuItem onClick={() => { setTool('pan'); closeMenu(); }}>
           <ListItemIcon><PanToolRounded fontSize="small" /></ListItemIcon>
           <ListItemText primary="Pan" />
@@ -1996,6 +2347,47 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setShortcutsOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={sigAnchor !== null} onClose={cancelSignature} fullWidth maxWidth="sm" aria-labelledby="docink-signature-title">
+        <DialogTitle id="docink-signature-title">Signature</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            Draw your signature, then insert it at the marked position on the page.
+          </Typography>
+          <canvas
+            ref={sigCanvasRef}
+            width={520}
+            height={180}
+            aria-label="Signature capture canvas"
+            style={{ width: '100%', display: 'block', border: `1px solid ${tokens.color.divider}`, borderRadius: tokens.radius.sm, backgroundColor: '#fff', touchAction: 'none', cursor: 'crosshair' }}
+            onPointerDown={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = (e.clientX - rect.left) * (e.currentTarget.width / Math.max(1, rect.width));
+              const y = (e.clientY - rect.top) * (e.currentTarget.height / Math.max(1, rect.height));
+              sigDrawingRef.current = true;
+              sigPointsRef.current = [{ x, y }];
+              setSigHasInk(false);
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            }}
+            onPointerMove={(e) => {
+              if (!sigDrawingRef.current) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = (e.clientX - rect.left) * (e.currentTarget.width / Math.max(1, rect.width));
+              const y = (e.clientY - rect.top) * (e.currentTarget.height / Math.max(1, rect.height));
+              sigPointsRef.current.push({ x, y });
+              setSigHasInk(sigPointsRef.current.length > 1);
+              redrawSignatureCanvas();
+            }}
+            onPointerUp={() => { sigDrawingRef.current = false; }}
+            onPointerCancel={() => { sigDrawingRef.current = false; }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => { sigPointsRef.current = []; setSigHasInk(false); redrawSignatureCanvas(); }}>Clear</Button>
+          <Button onClick={cancelSignature}>Cancel</Button>
+          <Button variant="contained" disabled={!sigHasInk} onClick={insertSignature}>Insert signature</Button>
         </DialogActions>
       </Dialog>
     </Box>

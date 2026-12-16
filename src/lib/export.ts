@@ -3,7 +3,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import type { PdfAnnotation } from '../features/document/PdfViewer';
-import { drawAnnotation } from './annotationRender';
+import { drawAnnotation, stickyBoxHeight, STICKY_WIDTH_PT, wrapStickyText } from './annotationRender';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -186,6 +186,51 @@ export async function exportEmbeddedPdfBase64(fileUrl: string, byPage: Annotatio
           color: colorFromHex(ann.color),
           opacity: 1,
         });
+      } else if (ann.kind === 'polygon') {
+        const color = colorFromHex(ann.strokeColor);
+        const width = Math.max(0.5, ann.width);
+        const opacity = ann.opacity ?? 1;
+        const pts = ann.points;
+        for (let i = 0; i < pts.length; i += 1) {
+          const start = pts[i];
+          const end = pts[(i + 1) % pts.length];
+          page.drawLine({ start, end, thickness: width, color, opacity });
+        }
+      } else if (ann.kind === 'sticky') {
+        const height = stickyBoxHeight(ann.text, ann.fontSize);
+        page.drawRectangle({
+          x: ann.position.x,
+          y: ann.position.y - height,
+          width: STICKY_WIDTH_PT,
+          height,
+          color: colorFromHex(ann.color),
+          opacity: 1,
+        });
+        const size = Math.max(4, ann.fontSize);
+        wrapStickyText(ann.text, ann.fontSize).forEach((line, i) => {
+          if (!line) return;
+          page.drawText(line, {
+            x: ann.position.x + 8,
+            y: ann.position.y - 8 - size * (1 + i * 1.3) + size * 0.35,
+            font,
+            size,
+            color: rgb(0.1, 0.1, 0.1),
+            opacity: 1,
+          });
+        });
+      } else if (ann.kind === 'signature') {
+        const color = colorFromHex(ann.color);
+        const width = Math.max(0.5, ann.width);
+        const opacity = ann.opacity ?? 1;
+        for (let i = 1; i < ann.points.length; i += 1) {
+          page.drawLine({
+            start: { x: ann.points[i - 1].x, y: ann.points[i - 1].y },
+            end: { x: ann.points[i].x, y: ann.points[i].y },
+            thickness: width,
+            color,
+            opacity,
+          });
+        }
       }
     }
   }

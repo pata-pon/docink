@@ -2,6 +2,37 @@ import type { PageViewport } from 'pdfjs-dist/types/src/display/display_utils';
 import type { PdfAnnotation } from '../features/document/PdfViewer';
 import { getStroke } from 'perfect-freehand';
 
+/** Sticky-note box width in PDF points (page units) — shared by render, hit-test, and export. */
+export const STICKY_WIDTH_PT = 150;
+const STICKY_PAD_PT = 8;
+const STICKY_LINE_HEIGHT = 1.3;
+
+/** Deterministic word wrap for sticky notes (no canvas measureText dependency). */
+export function wrapStickyText(text: string, fontSize: number): string[] {
+  const maxChars = Math.max(4, Math.floor((STICKY_WIDTH_PT - STICKY_PAD_PT * 2) / (fontSize * 0.55)));
+  const lines: string[] = [];
+  for (const paragraph of text.split('\n')) {
+    if (paragraph.length === 0) { lines.push(''); continue; }
+    let current = '';
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      if (word.length > maxChars) {
+        if (current) { lines.push(current); current = ''; }
+        for (let i = 0; i < word.length; i += maxChars) lines.push(word.slice(i, i + maxChars));
+        continue;
+      }
+      const candidate = current ? `${current} ${word}` : word;
+      if (candidate.length <= maxChars) current = candidate;
+      else { lines.push(current); current = word; }
+    }
+    lines.push(current);
+  }
+  return lines.length > 0 ? lines : [''];
+}
+
+export function stickyBoxHeight(text: string, fontSize: number): number {
+  return STICKY_PAD_PT * 2 + Math.max(1, wrapStickyText(text, fontSize).length) * fontSize * STICKY_LINE_HEIGHT;
+}
+
 export function drawAnnotation(
   ctx: CanvasRenderingContext2D,
   ann: PdfAnnotation,
@@ -9,7 +40,7 @@ export function drawAnnotation(
   scaleNow: number,
   selected: boolean,
 ) {
-  if (ann.kind === 'ink') {
+  if (ann.kind === 'ink' || ann.kind === 'signature') {
     const pts = ann.points.map((p) => {
       const [x, y] = vp.convertToViewportPoint(p.x, p.y);
       return [x, y, p.pressure || 0.5] as [number, number, number];
@@ -81,6 +112,36 @@ export function drawAnnotation(
     ctx.fillStyle = ann.color;
     ctx.font = `${ann.fontSize * scaleNow}px sans-serif`;
     ctx.fillText(ann.text, x, y);
+  } else if (ann.kind === 'polygon') {
+    if (ann.points.length >= 2) {
+      ctx.globalAlpha = ann.opacity;
+      ctx.lineWidth = ann.width * scaleNow;
+      ctx.strokeStyle = ann.strokeColor;
+      ctx.beginPath();
+      ann.points.forEach((p, i) => {
+        const [x, y] = vp.convertToViewportPoint(p.x, p.y);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      if (ann.fillColor) { ctx.fillStyle = ann.fillColor; ctx.fill(); }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  } else if (ann.kind === 'sticky') {
+    const [x, yTop] = vp.convertToViewportPoint(ann.position.x, ann.position.y);
+    const w = STICKY_WIDTH_PT * scaleNow;
+    const h = stickyBoxHeight(ann.text, ann.fontSize) * scaleNow;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = ann.color;
+    ctx.fillRect(x, yTop, w, h);
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, yTop, w, h);
+    ctx.fillStyle = '#1a1a1a';
+    ctx.font = `${ann.fontSize * scaleNow}px sans-serif`;
+    wrapStickyText(ann.text, ann.fontSize).forEach((line, i) => {
+      ctx.fillText(line, x + STICKY_PAD_PT * scaleNow, yTop + (STICKY_PAD_PT + ann.fontSize * (1 + i * STICKY_LINE_HEIGHT)) * scaleNow);
+    });
   }
   if (selected) {
     ctx.strokeStyle = '#1976d2';
@@ -101,6 +162,19 @@ export function drawAnnotation(
       const [x, y] = vp.convertToViewportPoint(ann.position.x, ann.position.y);
       ctx.setLineDash([2, 2]);
       ctx.strokeRect(x - 2, y - (ann.fontSize * scaleNow), ann.text.length * (ann.fontSize * scaleNow) * 0.6 + 4, ann.fontSize * scaleNow + 4);
+    } else if (ann.kind === 'sticky') {
+      const [x, yTop] = vp.convertToViewportPoint(ann.position.x, ann.position.y);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(x, yTop, STICKY_WIDTH_PT * scaleNow, stickyBoxHeight(ann.text, ann.fontSize) * scaleNow);
+    } else if (ann.kind === 'polygon' || ann.kind === 'signature') {
+      const pts = ann.points;
+      if (pts.length > 0) {
+        const xs = pts.map((p) => p.x); const ys = pts.map((p) => p.y);
+        const [x1, y1] = vp.convertToViewportPoint(Math.min(...xs), Math.min(...ys));
+        const [x2, y2] = vp.convertToViewportPoint(Math.max(...xs), Math.max(...ys));
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(Math.min(x1, x2) - 3, Math.min(y1, y2) - 3, Math.abs(x2 - x1) + 6, Math.abs(y2 - y1) + 6);
+      }
     }
     ctx.setLineDash([]);
   }
