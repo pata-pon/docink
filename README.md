@@ -4,7 +4,7 @@ A cross-platform, open-source application for annotating, drawing, and highlight
 Version 1.0 (planning baseline).
 
 ## Status
-Planning / brainstorming complete. Implementation not yet started.
+Implementation in progress (v0.1.0). Phases 0–5 of [docs/PLAN.md](docs/PLAN.md) are built and verified on Windows (lint / typecheck / test / frontend + Tauri MSI/NSIS builds pass); Phase 6 visual polish is underway. The `master` branch is the Windows line; the Linux line lives in a separate local-only project (see [docs/BRANCHING.md](docs/BRANCHING.md)). There is no Git remote.
 
 See:
 - [docs/VISION.md](docs/VISION.md) — goals and scope

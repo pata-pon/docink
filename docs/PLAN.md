@@ -60,9 +60,13 @@
 - Phase 6 polish pass 1: reduced-motion CSS, coarse-pointer 44 px touch targets, page fade/scale transition, responsive "More actions" overflow menu.
 - Phase 6 polish pass 2: dark color scheme via CSS custom properties, persistent toggle button and html data-color-scheme, system preference fallback, App dark tone mappings, docs/tests updated.
 - Phase 8 (tools and input): inline editable text boxes, wheel zoom, two-touch pinch zoom, stylus/cursor ink compatibility.
-- Remaining optional polish: desktop OS smoke test, keyboard shortcut help, undo granularity for typing.
+- Keyboard shortcut help and debounced typing undo granularity done (Windows polish, `00f6d45`).
+- Remaining optional polish: desktop OS smoke test on each host.
 - Cross-platform orchestration loop: local `/orchestrate` command, local visual review, Linux desktop smoke-test and AppImage/deb verification.
 - Next visual tasks: finalize any audit follow-ups.
+- Known gap vs. `docs/VISION.md`: annotation types declare `sticky` / `signature` / `note` in `src/types/annotation.ts`, but the PdfViewer toolset has no sticky-note, signature, or polygon tools yet (select / pan / pen / highlighter / eraser / rect / ellipse / line / arrow / text only). Phase 3 is therefore "core tools complete", not the full v1 list.
+
+### Acceptance checks still to run
 - Open & annotate 100MB/200-page PDF under 3s.
 - All annotation types survive save→reload round-trip.
 - Exported annotated PDF opens correctly in Adobe/Edge/Chrome.
