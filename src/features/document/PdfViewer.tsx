@@ -1,5 +1,4 @@
 import * as dbLib from '../../lib/db';
-import Tesseract from 'tesseract.js';
 import { useRef, useState, useEffect, useCallback, type ReactNode } from 'react';
 import {
   Box,
@@ -69,14 +68,14 @@ import { tokens } from '../../theme';
 import { drawAnnotation, pageColor, pointToSegment, stickyBoxHeight, STICKY_WIDTH_PT } from '../../lib/annotationRender';
 import * as exportLib from '../../lib/export';
 import { pickSavePath, saveTextFile, saveBinaryFile, pickJsonFile } from '../../lib/tauriCommands';
-import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import type { PageViewport } from 'pdfjs-dist/types/src/display/display_utils';
 import type { RenderTask } from 'pdfjs-dist/types/src/display/api';
 import { getStroke } from 'perfect-freehand';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+// pdfjs-dist and tesseract.js are imported dynamically at point of use below so
+// they stay out of the initial bundle chunk.
 
 type Tool = 'select' | 'pan' | 'pen' | 'highlighter' | 'eraser' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'text' | 'sticky' | 'signature';
 
@@ -355,6 +354,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
   const pageRef = useRef<PDFPageProxy | null>(null);
   const viewportRef = useRef<PageViewport | null>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
+  const loadTaskRef = useRef<{ destroy: () => Promise<void> } | null>(null);
 
   const toolRef = useRef(tool);
   const toolBeforeSpaceRef = useRef<Tool | null>(null);
@@ -537,17 +537,28 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     setAnnotations(next);
   }, [annotations]);
 
-  // load pdf
+  // load pdf (pdf.js imported lazily so it stays out of the initial chunk)
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    const loadingTask = pdfjsLib.getDocument({
-      url: fileUrl,
-      disableAutoFetch: true,
-      disableStream: true,
-    });
-    loadingTask.promise.then((doc) => {
+    void (async () => {
+      let pdfjsLib: typeof import('pdfjs-dist');
+      try {
+        pdfjsLib = await import('pdfjs-dist');
+      } catch (e) {
+        if (!cancelled) { setError(String(e)); setLoading(false); }
+        return;
+      }
+      if (cancelled) return;
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+      const loadingTask = pdfjsLib.getDocument({
+        url: fileUrl,
+        disableAutoFetch: true,
+        disableStream: true,
+      });
+      loadTaskRef.current = loadingTask;
+      loadingTask.promise.then((doc) => {
       if (cancelled) return;
       setPdfDoc(doc);
       setNumPages(doc.numPages);
@@ -590,12 +601,13 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
           } catch { /* ignore */ }
         })();
       }
-    }).catch((e) => {
-      if (cancelled) return;
-      setError(String(e));
-      setLoading(false);
-    });
-    return () => { cancelled = true; loadingTask.destroy(); };
+      }).catch((e) => {
+        if (cancelled) return;
+        setError(String(e));
+        setLoading(false);
+      });
+    })();
+    return () => { cancelled = true; void loadTaskRef.current?.destroy(); };
   }, [fileUrl, documentPath, visiblePagesFor]);
 
   // Page transition: save the outgoing page's annotations under ITS page number,
@@ -674,6 +686,8 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const ann of annotations) {
         if (ann.pageNumber !== passPage) continue;
+        // Skip the annotation being edited inline: the textarea renders it (avoids double text).
+        if (ann.id === editingTextId) continue;
         drawAnnotation(ctx, ann, vp, vp.scale, selectedId === ann.id);
       }
       const isActivePage = activePageRef.current === passPage;
@@ -752,7 +766,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (spreadRef.current) {
       drawPass(overlay2Ref.current, viewport2Ref.current, anchor + 1);
     }
-  }, [annotations, selectedId]);
+  }, [annotations, selectedId, editingTextId]);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -1391,6 +1405,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
               else cx.lineTo(x, y);
             });
             cx.stroke();
+            const { default: Tesseract } = await import('tesseract.js');
             const result = await Tesseract.recognize(c, 'eng');
             const text = (result.data.text || '').trim().replace(/\s+/g, ' ');
             if (text && pdfPoints.length > 0) {
@@ -1892,6 +1907,12 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
     if (!editingTextAnn || editingTextAnn.pageNumber !== forPage || !vpRef.current) return null;
     const vp = vpRef.current;
     const [sx, sy] = vp.convertToViewportPoint(editingTextAnn.position.x, editingTextAnn.position.y);
+    // Canvas text is drawn with its baseline at position.y (glyphs above it), so for
+    // plain text the editor box must start about one line above sy to align while typing.
+    // Sticky positions are already the box's top-left corner.
+    const editorTop = editingTextAnn.kind === 'sticky'
+      ? sy
+      : sy - editingTextAnn.fontSize * renderScale * 0.85 - 2;
     return (
       <textarea
         ref={textareaRef}
@@ -1921,7 +1942,7 @@ export function PdfViewer({ fileUrl, fileName, documentPath }: PdfViewerProps) {
         style={{
           position: 'absolute',
           left: sx,
-          top: sy,
+          top: editorTop,
           width: editingTextAnn.kind === 'sticky' ? 'min(300px, 100%)' : 'min(360px, 100%)',
           minHeight: 24,
           border: `1px solid ${tokens.color.brand500}`,

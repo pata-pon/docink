@@ -70,26 +70,11 @@ function Brand() {
   return (
     <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', flexShrink: 0 }}>
       <Box
-        sx={{
-          width: 30,
-          height: 30,
-          borderRadius: '9px',
-          background: `linear-gradient(135deg, ${tokens.color.brand400} 0%, ${tokens.color.brand500} 55%, ${tokens.color.brandDark} 100%)`,
-          display: 'grid',
-          placeItems: 'center',
-          boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 1px 2px rgba(11,15,20,0.18)',
-        }}
-      >
-        <svg width="17" height="17" viewBox="0 0 17 17" aria-hidden="true">
-          <path
-            d="M3 12.4c2.7-.2 3.4-6.6 6.1-6.6 2.4 0 2.4 5.4 4.9 4.5"
-            fill="none"
-            stroke="#fff"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-        </svg>
-      </Box>
+        component="img"
+        src="/icon.png"
+        alt="DocInk"
+        sx={{ width: 30, height: 30, borderRadius: '9px', display: 'block', flexShrink: 0 }}
+      />
       <Typography sx={{ fontSize: 15, fontWeight: 700, letterSpacing: '-0.02em', color: tokens.color.ink900 }}>
         DocInk
       </Typography>
@@ -125,9 +110,7 @@ function EmptyState({ onOpen, onRecent, dragging, error }: { onOpen: () => void;
             color: tokens.color.brand500,
           }}
         >
-          <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
-            <path d="M6 22c4.5-.4 5.5-11 10-11 4 0 4 9 8 7.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-          </svg>
+          <Box component="img" src="/icon.png" alt="DocInk" sx={{ width: 64, height: 64, display: 'block' }} />
         </Box>
 
         <Typography variant="h2" sx={{ mt: 2.5 }}>

@@ -1,6 +1,6 @@
 # Branches and platform split
 
-There is **no Git remote configured**. Development is local on each machine:
+The public remote is `origin` → https://github.com/pata-pon/docink (`master` is pushed and built by CI, including the Linux workflow). Development is local on each machine; push only `master` unless asked:
 
 | Branch | Purpose | Host |
 |---|---|---|
@@ -61,7 +61,7 @@ python3 scripts/vision-check.py --image /tmp/docink-screen.png --prompt "Describ
 
 ## Offline transfer, if you want the existing history
 
-With no remote, use a Git bundle on a USB stick or local network share:
+For machines without GitHub access, use a Git bundle on a USB stick or local network share:
 
 ```powershell
 git bundle create docink-linux.bundle linux-parity

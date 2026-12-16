@@ -1,11 +1,7 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import type { PdfAnnotation } from '../features/document/PdfViewer';
 import { drawAnnotation, stickyBoxHeight, STICKY_WIDTH_PT, wrapStickyText } from './annotationRender';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export type AnnotationsByPage = Map<number, PdfAnnotation[]>;
 

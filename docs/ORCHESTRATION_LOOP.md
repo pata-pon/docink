@@ -28,7 +28,7 @@ Research workers must return `file:line`, exact snippet, why it matters, and con
 | `master` | Windows development line; Windows app-source polish is approved | Windows |
 | `linux-parity` | Snapshot of cross-platform work from `b566e71`; local archive only | Windows PC |
 
-See `docs/BRANCHING.md` for local build and offline-transfer commands. There is no Git remote. Do not patch Linux parity on `master` or merge the two branches; the Linux PC is a separate local project.
+See `docs/BRANCHING.md` for local build and offline-transfer commands. The public remote is `origin` (github.com/pata-pon/docink); push only when asked. Do not patch Linux parity on `master` or merge the two branches; the Linux PC is a separate local project.
 
 ## Safe autonomous lane
 
